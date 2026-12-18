@@ -24,6 +24,12 @@ GEMINI_API_KEY = (
     os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
 ).strip()
 
+GITHUB_TOKEN = (
+    os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or ""
+).strip()
+GITHUB_OWNER = os.getenv("GITHUB_OWNER", "").strip()
+GITHUB_REPO = os.getenv("GITHUB_REPO", "").strip()
+
 DATA_DIR = _env_path("MEMORY_DATA_DIR", PROJECT_ROOT / "data")
 DB_PATH = _env_path("MEMORY_DB_PATH", DATA_DIR / "memory_2026.db")
 

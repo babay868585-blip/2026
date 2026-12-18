@@ -23,6 +23,7 @@ A personal AI assistant and "best friend" built with LiveKit Agents and Google's
 │       │   ├── permanent.py      # Code-backed permanent memory
 │       │   └── transcript_hook.py
 │       └── tools/
+│           ├── github.py         # Full GitHub account & project-push tool
 │           └── nvidia.py         # NVIDIA SystemOne decision tool
 └── tests/
     ├── test_memory.py
@@ -53,6 +54,7 @@ A personal AI assistant and "best friend" built with LiveKit Agents and Google's
    - `GEMINI_API_KEY`: From [Google AI Studio](https://aistudio.google.com/)
    - `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`: From [LiveKit Cloud](https://cloud.livekit.io/)
    - `NVIDIA_API_KEY`: From [NVIDIA](https://build.nvidia.com/) for the optional decision tool
+   - `GITHUB_TOKEN`: GitHub Personal Access Token for the `github` tool (account management & `push_project`)
 
    **Alternative Setup (LiveKit CLI):**
    You can authenticate and populate `.env.local` using the LiveKit CLI (`lk cloud auth` and `lk app env`).

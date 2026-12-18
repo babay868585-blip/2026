@@ -13,7 +13,7 @@ from livekit.plugins import google as google_plugin
 from .config import DB_PATH, GEMINI_API_KEY
 from .instructions import AGENT_INSTRUCTIONS, compose_instructions
 from .memory import MemoryManager, TranscriptHook
-from .tools.nvidia import consult_nvidia
+from .tools import consult_nvidia, github
 
 logging.getLogger("aiosqlite").setLevel(logging.WARNING)
 logger = logging.getLogger("2026")
@@ -28,7 +28,7 @@ class Agent2026(Agent):
     """Voice AI assistant with a warm, caring Hinglish best-friend persona."""
 
     def __init__(self, instructions: str = AGENT_INSTRUCTIONS) -> None:
-        super().__init__(instructions=instructions, tools=[consult_nvidia])
+        super().__init__(instructions=instructions, tools=[consult_nvidia, github])
 
 
 server = AgentServer()
