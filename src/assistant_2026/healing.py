@@ -14,6 +14,7 @@ import re
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Literal, Mapping, Optional, Sequence, TypeVar
 
 import aiohttp
@@ -32,6 +33,10 @@ REMEDIATION_WHITELIST: tuple[str, ...] = (
     "reconnect_livekit",
     "pause_integration",
     "escalate_to_user",
+)
+
+PLUGIN_REMEDIATION_WHITELIST: tuple[str, ...] = REMEDIATION_WHITELIST + (
+    "quarantine_plugin",
 )
 
 PERMANENT_HTTP_STATUSES = frozenset({401, 403, 404})
@@ -65,6 +70,45 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bgithub_pat_[0-9A-Za-z_]{8,}\b"), "[REDACTED]"),
     (re.compile(r"\bsk-[0-9A-Za-z\-_]{8,}\b"), "[REDACTED]"),
 )
+
+class BypassHealing(Exception):
+    """Wrap a non-outage error (e.g., GitHub 404/403/422) so ``heal`` re-raises it untouched."""
+
+    def __init__(self, cause: BaseException) -> None:
+        self.cause = cause
+        super().__init__(str(cause))
+
+
+def is_integration_configured(
+    name: str,
+    runtime: Optional["HealingRuntime"] = None,
+) -> bool:
+    """Return True when *name* has credentials or live state configured for probing."""
+    key = name.strip().lower()
+    if key == "github":
+        tok = (config.GITHUB_TOKEN or os.getenv("GITHUB_TOKEN") or os.getenv("GH_TOKEN") or "").strip()
+        return bool(tok) and not tok.startswith("your_")
+    if key == "nvidia":
+        nv = (os.getenv("NVIDIA_API_KEY") or "").strip()
+        return bool(nv) and not nv.startswith("your_")
+    if key == "gemini":
+        gm = (config.GEMINI_API_KEY or os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+        return bool(gm) and not gm.startswith("your_")
+    if key == "memory":
+        rt = runtime or get_active_runtime()
+        return bool(
+            rt is not None
+            and rt.memory is not None
+            and not getattr(rt.memory, "_closed", False)
+            and getattr(rt.memory, "db", None) is not None
+        )
+    if key == "livekit":
+        rt = runtime or get_active_runtime()
+        return bool(rt is not None and rt.room is not None)
+    if key == "fs":
+        return bool(config.FS_ENABLED)
+    return True
+
 
 _STATUS_RE = re.compile(
     r"(?:\bhttp\s+|\bstatus(?:[_\s:=]+)|\(|\bcode[=:\s]+)(4\d{2}|5\d{2})\b",
@@ -302,6 +346,7 @@ class HealingRuntime:
         memory: Any = None,
         room: Any = None,
         reconnect_callback: Optional[Callable[[], Any]] = None,
+        quarantine_callback: Optional[Callable[[str, str], Any]] = None,
         pause_cooldown_s: float = 30.0,
         console_stream: Optional[Callable[[str], None]] = None,
     ) -> None:
@@ -309,29 +354,57 @@ class HealingRuntime:
         self.memory = memory
         self.room = room
         self.reconnect_callback = reconnect_callback
+        self.quarantine_callback = quarantine_callback
         self.pause_cooldown_s = max(1.0, float(pause_cooldown_s))
         self.console_stream = console_stream
         self.http_session: Optional[aiohttp.ClientSession] = None
+        self.http_sessions: dict[str, aiohttp.ClientSession] = {}
         self.fallback_models: dict[str, bool] = {}
         self.paused_until: dict[str, float] = {}
         self.integration_down: dict[str, bool] = {}
+        self.last_probe_at: dict[str, float] = {}
+        self.quarantined_plugins: set[str] = set()
+        self.plugin_failures: dict[str, int] = {}
 
-    def get_http_session(self, timeout: float = 20.0) -> aiohttp.ClientSession:
-        """Return a reusable ``aiohttp.ClientSession``, creating one if closed/unset."""
-        if self.http_session is None or self.http_session.closed:
-            self.http_session = aiohttp.ClientSession(
+    def get_http_session(
+        self, name: str = "default", timeout: float = 20.0
+    ) -> aiohttp.ClientSession:
+        """Return a reusable ``aiohttp.ClientSession`` scoped by *name*."""
+        existing = self.http_sessions.get(name)
+        if existing is None or existing.closed:
+            existing = aiohttp.ClientSession(
                 timeout=aiohttp.ClientTimeout(total=timeout)
             )
-        return self.http_session
+            self.http_sessions[name] = existing
+            if name == "default":
+                self.http_session = existing
+        return existing
+
+    async def reset_http_sessions(self, name: Optional[str] = None) -> None:
+        """Close and drop cached HTTP sessions (specific or all)."""
+        targets = (
+            [name]
+            if name and name in self.http_sessions
+            else list(self.http_sessions.keys())
+        )
+        for key in targets:
+            sess = self.http_sessions.pop(key, None)
+            if sess is not None and not sess.closed:
+                try:
+                    await sess.close()
+                except Exception:
+                    pass
+        if name is None or name == "default":
+            if self.http_session is not None and not self.http_session.closed:
+                try:
+                    await self.http_session.close()
+                except Exception:
+                    pass
+            self.http_session = None
 
     async def close(self) -> None:
-        """Close any managed HTTP session safely."""
-        if self.http_session is not None and not self.http_session.closed:
-            try:
-                await self.http_session.close()
-            except Exception:
-                pass
-        self.http_session = None
+        """Close any managed HTTP sessions safely."""
+        await self.reset_http_sessions()
 
     def is_paused(self, name: str) -> bool:
         until = self.paused_until.get(name, 0.0)
@@ -344,11 +417,20 @@ class HealingRuntime:
             self.console_stream(safe)
 
     async def report(self, event: str, incident: Incident, message: str) -> None:
-        """Report incident/recovery via logging, memory failure log, and Gemini voice."""
+        """Report incident/recovery once per state transition (log, memory, Gemini voice)."""
         safe_msg = redact_and_truncate(message, limit=200)
         safe_reason = redact_and_truncate(incident.message, limit=200)
 
         if event == "incident":
+            # Deduplicate: already-down integrations log silently without voice or duplicate DB rows.
+            if self.integration_down.get(incident.integration, False):
+                logger.warning(
+                    "Integration still down [%s] (%s): %s",
+                    incident.integration,
+                    incident.classification,
+                    safe_reason,
+                )
+                return
             self.integration_down[incident.integration] = True
             logger.warning(
                 "Integration incident [%s] (%s): %s",
@@ -374,8 +456,11 @@ class HealingRuntime:
                         redact_and_truncate(mem_exc, limit=200),
                     )
         elif event == "recovered":
+            was_down = self.integration_down.get(incident.integration, False)
             self.integration_down[incident.integration] = False
             self.paused_until.pop(incident.integration, None)
+            if not was_down:
+                return
             logger.info("Integration recovered [%s]: %s", incident.integration, safe_msg)
         else:
             logger.warning("Integration notice [%s/%s]: %s", incident.integration, event, safe_msg)
@@ -447,6 +532,25 @@ class HealingRuntime:
             )
             return f"escalated {incident.integration} to user"
 
+        async def _quarantine_plugin(incident: Incident) -> str:
+            if not incident.integration.startswith("plugin:"):
+                return "quarantine_plugin ignored for core integration"
+            plugin_name = incident.integration.split(":", 1)[1]
+            self.quarantined_plugins.add(plugin_name)
+            self.integration_down[incident.integration] = True
+            if self.quarantine_callback is not None:
+                await _invoke(
+                    self.quarantine_callback,
+                    plugin_name,
+                    redact_and_truncate(incident.message, limit=200),
+                )
+            logger.error(
+                "Quarantined plugin '%s': %s",
+                plugin_name,
+                redact_and_truncate(incident.message, limit=200),
+            )
+            return f"quarantined plugin {plugin_name}"
+
         return {
             "retry_backoff": _retry_backoff,
             "reload_env": _reload_env,
@@ -455,6 +559,7 @@ class HealingRuntime:
             "reconnect_livekit": _reconnect_livekit,
             "pause_integration": _pause_integration,
             "escalate_to_user": _escalate_to_user,
+            "quarantine_plugin": _quarantine_plugin,
         }
 
 
@@ -473,7 +578,12 @@ async def _apply_action(
     action_key: str,
     incident: Incident,
 ) -> None:
-    safe_key = action_key if action_key in REMEDIATION_WHITELIST else "retry_backoff"
+    allowed = (
+        PLUGIN_REMEDIATION_WHITELIST
+        if incident.integration.startswith("plugin:")
+        else REMEDIATION_WHITELIST
+    )
+    safe_key = action_key if action_key in allowed else "retry_backoff"
     handler = actions.get(safe_key) or actions.get("retry_backoff")
     if handler is None:
         return
@@ -500,9 +610,14 @@ async def diagnose_with_nvidia(
         logger.debug("Skipping NVIDIA self-diagnosis to avoid circular dependency")
         return "retry_backoff"
 
-    valid_options = [opt for opt in options if opt in REMEDIATION_WHITELIST]
+    allowed_universe = (
+        PLUGIN_REMEDIATION_WHITELIST
+        if incident.integration.startswith("plugin:")
+        else REMEDIATION_WHITELIST
+    )
+    valid_options = [opt for opt in options if opt in allowed_universe]
     if not valid_options:
-        valid_options = list(REMEDIATION_WHITELIST)
+        valid_options = list(allowed_universe)
 
     if client is None:
         from .tools.nvidia import NvidiaClient
@@ -565,7 +680,7 @@ async def diagnose_with_nvidia(
         return "retry_backoff"
 
     verdict = str(result.get("verdict") or "").strip()
-    if verdict not in REMEDIATION_WHITELIST or verdict not in valid_options:
+    if verdict not in allowed_universe or verdict not in valid_options:
         logger.warning(
             "Unknown NVIDIA verdict '%s'; falling back to retry_backoff",
             redact_and_truncate(verdict, limit=60),
@@ -586,7 +701,13 @@ async def probe_gemini(
     *,
     client: Any = None,
 ) -> bool:
-    """Run a tiny Gemini generate_content health check."""
+    """Run a tiny Gemini text ``generate_content`` health check.
+
+    Limitation: this pings a unary text model configured via
+    ``GEMINI_PROBE_MODEL`` / ``GEMINI_FALLBACK_MODEL`` (defaults are unverified
+    against live endpoints in CI) rather than opening the Gemini Live WebSocket
+    audio model.
+    """
     key = (api_key if api_key is not None else config.GEMINI_API_KEY).strip()
     if not key or key.startswith("your_"):
         return False
@@ -706,16 +827,67 @@ async def probe_livekit(room: Any = None) -> bool:
         return False
 
 
-def build_default_probes(runtime: Optional[HealingRuntime] = None) -> dict[str, Callable[[], Awaitable[bool]]]:
-    """Create default async probes for gemini, nvidia, github, memory, and livekit."""
+async def probe_fs(
+    root: Optional[Path] = None,
+    *,
+    trash_dir: Optional[Path] = None,
+    audit_path: Optional[Path] = None,
+) -> bool:
+    """Verify PROJECT_ROOT, trash directory, and audit log directory exist and are writable."""
+    if not config.FS_ENABLED and root is None:
+        return False
+    base = Path(os.path.realpath(root if root is not None else config.PROJECT_ROOT))
+    t_dir = Path(trash_dir) if trash_dir is not None else (
+        Path(config.FS_TRASH_DIR) if root is None else base / "data" / "fs_trash"
+    )
+    a_dir = (
+        Path(audit_path).parent
+        if audit_path is not None
+        else (
+            Path(config.FS_AUDIT_LOG).parent
+            if root is None
+            else base / "data"
+        )
+    )
+    try:
+        if not base.exists() or not base.is_dir() or not os.access(base, os.W_OK | os.X_OK):
+            return False
+        t_dir.mkdir(parents=True, exist_ok=True)
+        a_dir.mkdir(parents=True, exist_ok=True)
+        for d in (t_dir, a_dir):
+            probe_file = d / f".probe_{os.getpid()}"
+            probe_file.write_bytes(b"")
+            probe_file.unlink()
+        return True
+    except Exception as exc:
+        logger.warning("FS probe failed: %s", redact_and_truncate(exc, limit=200))
+        return False
+
+
+def build_default_probes(
+    runtime: Optional[HealingRuntime] = None,
+    *,
+    include_unconfigured: bool = False,
+) -> dict[str, Callable[[], Awaitable[bool]]]:
+    """Create default async probes for configured integrations in *HEAL_ENABLED_PROBES*."""
     rt = runtime or get_active_runtime() or _DEFAULT_RUNTIME
-    return {
+    all_probes: dict[str, Callable[[], Awaitable[bool]]] = {
         "gemini": probe_gemini,
         "nvidia": probe_nvidia,
         "github": probe_github,
         "memory": lambda: probe_memory(rt.memory),
         "livekit": lambda: probe_livekit(rt.room),
+        "fs": probe_fs,
     }
+    enabled = set(config.HEAL_ENABLED_PROBES)
+    selected: dict[str, Callable[[], Awaitable[bool]]] = {}
+    for name, fn in all_probes.items():
+        if enabled and name not in enabled:
+            continue
+        if not include_unconfigured and not is_integration_configured(name, rt):
+            continue
+        selected[name] = fn
+    return selected
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -783,6 +955,8 @@ async def heal(
             try:
                 result = await call()
                 succeeded = True
+            except BypassHealing as passthrough:
+                raise passthrough.cause from passthrough
             except Exception as exc:
                 status = _extract_status(exc)
                 retry_after = extract_retry_after(exc)
@@ -823,22 +997,27 @@ async def heal(
                         incident=incident,
                     ) from exc
 
+                allowed_keys = (
+                    PLUGIN_REMEDIATION_WHITELIST
+                    if name.startswith("plugin:")
+                    else REMEDIATION_WHITELIST
+                )
                 with healing_guard():
                     chosen = await _invoke(
-                        diagnoser, incident, list(REMEDIATION_WHITELIST)
+                        diagnoser, incident, list(allowed_keys)
                     )
                 action_key = (
                     chosen
-                    if isinstance(chosen, str) and chosen in REMEDIATION_WHITELIST
+                    if isinstance(chosen, str) and chosen in allowed_keys
                     else "retry_backoff"
                 )
                 incident.chosen_action = action_key
                 await _apply_action(action_map, action_key, incident)
 
-                if action_key == "escalate_to_user":
+                if action_key in {"escalate_to_user", "quarantine_plugin"}:
                     raise IntegrationDown(
                         name,
-                        f"Escalated after diagnosis: {safe_msg}",
+                        f"Stopped after {action_key}: {safe_msg}",
                         incident=incident,
                     ) from exc
 
@@ -896,18 +1075,23 @@ async def heal(
                 incident=probe_incident,
             )
 
+        allowed_keys = (
+            PLUGIN_REMEDIATION_WHITELIST
+            if name.startswith("plugin:")
+            else REMEDIATION_WHITELIST
+        )
         with healing_guard():
             chosen = await _invoke(
-                diagnoser, probe_incident, list(REMEDIATION_WHITELIST)
+                diagnoser, probe_incident, list(allowed_keys)
             )
         action_key = (
             chosen
-            if isinstance(chosen, str) and chosen in REMEDIATION_WHITELIST
+            if isinstance(chosen, str) and chosen in allowed_keys
             else "retry_backoff"
         )
         probe_incident.chosen_action = action_key
         await _apply_action(action_map, action_key, probe_incident)
-        if action_key == "escalate_to_user":
+        if action_key in {"escalate_to_user", "quarantine_plugin"}:
             raise IntegrationDown(name, probe_incident.message, incident=probe_incident)
 
         delay = _next_delay(attempt, None)
@@ -931,17 +1115,18 @@ async def heal(
 async def watchdog(
     probes: Optional[Mapping[str, Callable[[], Awaitable[bool] | bool]]] = None,
     *,
+    extra_probes: Optional[Mapping[str, Callable[[], Awaitable[bool] | bool]]] = None,
     runtime: Optional[HealingRuntime] = None,
     interval_s: Optional[float] = None,
+    min_probe_interval_s: Optional[float] = None,
     diagnose: Optional[Callable[[Incident, Sequence[str]], Any]] = None,
     max_attempts: int = config.HEAL_MAX_ATTEMPTS,
     budget_s: float = config.HEAL_BUDGET_SECONDS,
     max_iterations: Optional[int] = None,
     sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep,
 ) -> None:
-    """Periodically probe integrations and trigger bounded self-healing when unhealthy."""
+    """Periodically probe configured integrations with cooldown & dedupe on down state."""
     rt = runtime or get_active_runtime() or _DEFAULT_RUNTIME
-    probe_map = dict(probes) if probes is not None else build_default_probes(rt)
     wait_s = max(1.0, float(interval_s if interval_s is not None else config.HEAL_WATCHDOG_INTERVAL))
     actions = rt.build_actions()
 
@@ -949,11 +1134,31 @@ async def watchdog(
     while max_iterations is None or iteration < max_iterations:
         await _invoke(sleep, wait_s)
         iteration += 1
+        min_gap = (
+            float(min_probe_interval_s)
+            if min_probe_interval_s is not None
+            else (0.0 if probes is not None else float(config.HEAL_PROBE_MIN_INTERVAL))
+        )
+        probe_map = (
+            dict(probes) if probes is not None else build_default_probes(rt)
+        )
+        if extra_probes:
+            for p_name, p_fn in extra_probes.items():
+                plugin_short = p_name.split(":", 1)[1] if p_name.startswith("plugin:") else p_name
+                if plugin_short not in rt.quarantined_plugins:
+                    probe_map[p_name] = p_fn
         for name, probe_fn in probe_map.items():
             if rt.is_paused(name):
                 continue
+            now = time.monotonic()
+            last_t = rt.last_probe_at.get(name, -1e9)
+            if min_gap > 0 and (now - last_t) < min_gap:
+                continue
+            rt.last_probe_at[name] = now
+
             ok = await _run_probe(probe_fn)
             if ok:
+                rt.plugin_failures.pop(name, None)
                 if rt.integration_down.get(name):
                     second_ok = await _run_probe(probe_fn)
                     if second_ok:
@@ -967,6 +1172,31 @@ async def watchdog(
                             ),
                             f"{name} integration recovered.",
                         )
+                continue
+
+            # Plugin failure tracking: quarantine after 2 consecutive failures.
+            if name.startswith("plugin:"):
+                failures = rt.plugin_failures.get(name, 0) + 1
+                rt.plugin_failures[name] = failures
+                if failures >= 2:
+                    p_inc = Incident(
+                        integration=name,
+                        error_type="PluginHealthFailed",
+                        message=f"{name} failed health check twice",
+                        classification="transient",
+                    )
+                    await rt.report("incident", p_inc, p_inc.message)
+                    await _apply_action(actions, "quarantine_plugin", p_inc)
+                    continue
+
+            # Already down: probe cheaply + cool down without re-running heal()/announcing again.
+            if rt.integration_down.get(name):
+                rt.paused_until[name] = time.monotonic() + rt.pause_cooldown_s
+                logger.debug(
+                    "Watchdog: %s remains down; cooling down %.0fs",
+                    name,
+                    rt.pause_cooldown_s,
+                )
                 continue
 
             async def _failing_probe_call(_fn: Callable[[], Awaitable[bool] | bool] = probe_fn, _name: str = name) -> bool:
@@ -987,6 +1217,8 @@ async def watchdog(
                     sleep=sleep,
                 )
             except IntegrationDown as exc:
+                rt.integration_down[name] = True
+                rt.paused_until[name] = time.monotonic() + rt.pause_cooldown_s
                 logger.warning(
                     "Watchdog integration %s remains down: %s",
                     name,

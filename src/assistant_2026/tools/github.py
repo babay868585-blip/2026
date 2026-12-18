@@ -25,8 +25,10 @@ from livekit.agents import llm
 
 from ..config import PROJECT_ROOT
 from ..healing import (
+    BypassHealing,
     IntegrationDown,
     extract_retry_after,
+    get_active_runtime,
     heal,
     in_healing_guard,
     probe_github,
@@ -34,6 +36,8 @@ from ..healing import (
 )
 
 logger = logging.getLogger("2026.tools.github")
+_REAL_CLIENT_SESSION = aiohttp.ClientSession
+_ORDINARY_HTTP_STATUSES = frozenset({403, 404, 422})
 
 DEFAULT_LIMIT = 10
 HARD_LIMIT = 50
@@ -243,47 +247,61 @@ class GitHubClient:
         }
         timeout = aiohttp.ClientTimeout(total=cfg.timeout)
 
-        async def _send_once() -> Any:
+        async def _send_with(http: aiohttp.ClientSession, *, pass_timeout: bool) -> Any:
+            req_kwargs: dict[str, Any] = {
+                "headers": headers,
+                "params": params,
+                "json": json_body,
+            }
+            if pass_timeout:
+                req_kwargs["timeout"] = timeout
+            async with http.request(verb, url, **req_kwargs) as resp:
+                text = await resp.text()
+                if resp.status >= 400:
+                    msg = text
+                    try:
+                        msg = json.loads(text).get("message", text)
+                    except Exception:
+                        pass
+                    msg = msg.replace(cfg.token, "***")
+                    retry_after = extract_retry_after(
+                        type("_RespErr", (), {"headers": resp.headers})()
+                    )
+                    raise GitHubError(
+                        f"GitHub API {verb} {path} failed ({resp.status}): {msg}",
+                        status=resp.status,
+                        retry_after=retry_after,
+                    )
+                if not text.strip():
+                    return {}
+                try:
+                    return json.loads(text)
+                except json.JSONDecodeError:
+                    return {"raw": text}
+
+        async def _send_once(*, passthrough_ordinary: bool = False) -> Any:
+            runtime = get_active_runtime()
             try:
+                if runtime is not None and aiohttp.ClientSession is _REAL_CLIENT_SESSION:
+                    shared_http = runtime.get_http_session("github", timeout=cfg.timeout)
+                    return await _send_with(shared_http, pass_timeout=True)
                 async with aiohttp.ClientSession(timeout=timeout) as http:
-                    async with http.request(
-                        verb,
-                        url,
-                        headers=headers,
-                        params=params,
-                        json=json_body,
-                    ) as resp:
-                        text = await resp.text()
-                        if resp.status >= 400:
-                            msg = text
-                            try:
-                                msg = json.loads(text).get("message", text)
-                            except Exception:
-                                pass
-                            msg = msg.replace(cfg.token, "***")
-                            retry_after = extract_retry_after(
-                                type("_RespErr", (), {"headers": resp.headers})()
-                            )
-                            raise GitHubError(
-                                f"GitHub API {verb} {path} failed ({resp.status}): {msg}",
-                                status=resp.status,
-                                retry_after=retry_after,
-                            )
-                        if not text.strip():
-                            return {}
-                        try:
-                            return json.loads(text)
-                        except json.JSONDecodeError:
-                            return {"raw": text}
-            except GitHubError:
+                    return await _send_with(http, pass_timeout=False)
+            except GitHubError as err:
+                if passthrough_ordinary and err.status in _ORDINARY_HTTP_STATUSES:
+                    raise BypassHealing(err) from err
                 raise
             except Exception as exc:
                 safe = str(exc).replace(cfg.token, "***")
                 raise GitHubError(f"GitHub request failed: {safe}") from exc
 
-        # Only wrap strictly idempotent read requests; never auto-retry writes/deletes/merges.
+        # Only wrap strictly idempotent read requests; ordinary 403/404/422 pass through untouched.
         if verb in {"GET", "HEAD"} and not in_healing_guard():
-            return await heal("github", _send_once, lambda: probe_github(self))
+            return await heal(
+                "github",
+                lambda: _send_once(passthrough_ordinary=True),
+                lambda: probe_github(self),
+            )
         return await _send_once()
 
     async def _resolve_slug_with_me(self, repo_arg: str = "") -> str:

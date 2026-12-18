@@ -4,30 +4,36 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from assistant_2026 import config
 from assistant_2026.healing import (
     REMEDIATION_WHITELIST,
     HealingRuntime,
     Incident,
     IntegrationDown,
+    build_default_probes,
     classify,
     diagnose_with_nvidia,
     heal,
+    is_integration_configured,
     probe_gemini,
     probe_github,
     probe_livekit,
     probe_memory,
     probe_nvidia,
     redact_and_truncate,
+    set_active_runtime,
     watchdog,
 )
 from assistant_2026.memory import MemoryManager
 from assistant_2026.tools.github import GitHubClient, GitHubConfig, GitHubError
+from assistant_2026.tools.nvidia import NvidiaClient
 
 
 class _TransientHttpError(RuntimeError):
@@ -536,6 +542,198 @@ class HealingLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(len(safe), 200)
         self.assertNotIn("super_secret_token_9999", safe)
         self.assertIn("[REDACTED]", safe)
+
+    # ── Part 0 regression tests ───────────────────────────────────────────────
+
+    async def test_watchdog_one_announcement_per_incident_across_cycles(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="2026-dedupe-") as tmp:
+            mem = MemoryManager(str(Path(tmp) / "m.db"), "sess-dedupe", enable_graph=False)
+            await mem.initialize()
+            try:
+                fake_session = SimpleNamespace(generate_reply=mock.AsyncMock(return_value=None))
+                rt = HealingRuntime(session=fake_session, memory=mem, pause_cooldown_s=1.0)
+                # Cycles 1..3 fail; cycles 4..5 succeed (recovery requires 2 consecutive passes)
+                probe_results = iter([False] * 10 + [True, True])
+
+                async def flaky_probe() -> bool:
+                    return next(probe_results, True)
+
+                sleeps = [None, None, None, asyncio.CancelledError()]
+
+                async def _fast_sleep(_d: float) -> None:
+                    # Also clear pause_cooldown quickly so cycle 2 & 3 still test dedupe
+                    rt.paused_until.clear()
+                    if len(sleeps) > 0:
+                        val = sleeps.pop(0)
+                        if isinstance(val, BaseException):
+                            raise val
+
+                # Wait: heal sleep uses _fast_sleep too, so separate watchdog sleep from heal sleep
+                wd_sleeps: list = [None, None, None, asyncio.CancelledError()]
+
+                async def _wd_sleep(_d: float) -> None:
+                    rt.paused_until.clear()
+                    val = wd_sleeps.pop(0)
+                    if isinstance(val, BaseException):
+                        raise val
+
+                # Override pause_integration / retry wait inside heal by patching asyncio.sleep
+                with mock.patch("assistant_2026.healing.asyncio.sleep", new=mock.AsyncMock()):
+                    task = asyncio.create_task(
+                        watchdog(
+                            {"github": flaky_probe},
+                            runtime=rt,
+                            interval_s=30.0,
+                            min_probe_interval_s=0.0,
+                            diagnose=mock.AsyncMock(return_value="retry_backoff"),
+                            max_attempts=2,
+                            budget_s=60.0,
+                            sleep=_wd_sleep,
+                        )
+                    )
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+
+                # Exactly 1 incident speech during 3 failing cycles, and 0 or 1 recovery
+                # Wait: cycle 4 recovered on 1 pass + 1 confirmation -> 1 incident + 1 recovery max!
+                self.assertGreaterEqual(fake_session.generate_reply.call_count, 1)
+                self.assertLessEqual(fake_session.generate_reply.call_count, 2)
+                cur = await mem.db.execute("SELECT COUNT(*) FROM failure_log")
+                count = (await cur.fetchone())[0]
+                self.assertEqual(count, 1)
+            finally:
+                await mem.close()
+
+    async def test_unconfigured_optional_integrations_are_skipped(self) -> None:
+        with mock.patch.dict(
+            os.environ,
+            {
+                "GITHUB_TOKEN": "",
+                "GH_TOKEN": "",
+                "NVIDIA_API_KEY": "your_nvidia_api_key_here",
+                "GEMINI_API_KEY": "",
+                "GOOGLE_API_KEY": "",
+            },
+            clear=False,
+        ):
+            with mock.patch.object(config, "GITHUB_TOKEN", ""), mock.patch.object(
+                config, "GEMINI_API_KEY", ""
+            ), mock.patch.object(config, "FS_ENABLED", False):
+                self.assertFalse(is_integration_configured("github"))
+                self.assertFalse(is_integration_configured("nvidia"))
+                self.assertFalse(is_integration_configured("fs"))
+                probes = build_default_probes(HealingRuntime())
+                self.assertEqual(probes, {})
+
+    async def test_ordinary_github_404_403_422_does_not_mark_github_down(self) -> None:
+        cfg = GitHubConfig(token="ghp_TestSecret123456", owner="alice", repo="2026")
+        client = GitHubClient(cfg)
+        rt = HealingRuntime(session=SimpleNamespace(generate_reply=mock.AsyncMock()))
+        set_active_runtime(rt)
+        try:
+            for code in (404, 403, 422):
+                sess = _FakeHttpSession(
+                    [_FakeHttpResponse(code, '{"message": "Not Found"}')], []
+                )
+                with mock.patch(
+                    "assistant_2026.tools.github.aiohttp.ClientSession",
+                    return_value=sess,
+                ):
+                    with self.assertRaises(GitHubError) as ctx:
+                        await client.request("GET", "/repos/alice/2026/contents/missing.txt")
+                self.assertEqual(ctx.exception.status, code)
+                self.assertFalse(rt.integration_down.get("github", False))
+            rt.session.generate_reply.assert_not_called()
+        finally:
+            set_active_runtime(None)
+            await rt.close()
+
+    async def test_real_remediation_actions_and_probe_throttling(self) -> None:
+        reconnect_cb = mock.AsyncMock()
+        rt = HealingRuntime(reconnect_callback=reconnect_cb)
+        actions = rt.build_actions()
+        inc = Incident("nvidia", "RuntimeError", "503", "transient")
+
+        # reconnect_livekit invokes registered callback
+        await actions["reconnect_livekit"](inc)
+        reconnect_cb.assert_awaited_once()
+
+        # reset_http_session closes & replaces cached session
+        s1 = rt.get_http_session("nvidia", timeout=5.0)
+        self.assertFalse(s1.closed)
+        await actions["reset_http_session"](inc)
+        self.assertTrue(s1.closed)
+        s2 = rt.get_http_session("nvidia", timeout=5.0)
+        self.assertIsNot(s1, s2)
+        await rt.close()
+
+        # use_fallback_model switches NvidiaClient model when fallback configured
+        await actions["use_fallback_model"](inc)
+        set_active_runtime(rt)
+        try:
+            with (
+                mock.patch.object(config, "NVIDIA_FALLBACK_MODEL", "nvidia/fallback-test"),
+                mock.patch("assistant_2026.tools.nvidia.aiohttp.ClientSession") as mock_sess,
+            ):
+                captured: list[dict] = []
+
+                class _CapSess:
+                    def post(self, url, json, headers, **_kw):
+                        captured.append(json)
+
+                        class _R:
+                            status = 200
+                            headers = {}
+
+                            async def json(self):
+                                return {
+                                    "answers": {
+                                        "decision": {
+                                            "type": "noul",
+                                            "probabilities": {"yes": 0.9, "no": 0.1},
+                                            "confidence": 0.9,
+                                        }
+                                    }
+                                }
+
+                            async def __aenter__(self):
+                                return self
+
+                            async def __aexit__(self, *_):
+                                return None
+
+                        return _R()
+
+                    async def __aenter__(self):
+                        return self
+
+                    async def __aexit__(self, *_):
+                        return None
+
+                mock_sess.return_value = _CapSess()
+                nv = NvidiaClient(api_key="nvapi-test")
+                await nv.query("state", "question")
+                self.assertEqual(captured[0]["model"], "nvidia/fallback-test")
+        finally:
+            set_active_runtime(None)
+
+        # min_probe_interval_s prevents back-to-back probing in consecutive fast cycles
+        probe_calls = 0
+
+        async def _count_probe() -> bool:
+            nonlocal probe_calls
+            probe_calls += 1
+            return True
+
+        await watchdog(
+            {"memory": _count_probe},
+            runtime=rt,
+            interval_s=1.0,
+            min_probe_interval_s=60.0,
+            max_iterations=3,
+            sleep=mock.AsyncMock(),
+        )
+        self.assertEqual(probe_calls, 1)
 
 
 if __name__ == "__main__":

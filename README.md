@@ -97,7 +97,26 @@ Runtime paths can be overridden with `MEMORY_DATA_DIR` or `MEMORY_DB_PATH`.
 
 Idempotent integration calls (`gemini`, `nvidia`, `github` read-only `GET`, `memory` reads) and background `livekit` / service health checks run through `src/assistant_2026/healing.py`:
 
-1. **Report**: First failure logs the redacted error (max 200 chars), writes to `MemoryManager.record_failure`, and briefly notifies the user once via Gemini (falling back to console logs if Gemini itself is down).
+1. **Report**: First failure logs the redacted error (max 200 chars), writes to `MemoryManager.record_failure`, and briefly notifies the user once via Gemini (falling back to console logs if Gemini itself is down). Subsequent watchdog cycles while still down deduplicate voice/DB announcements and skip unconfigured optional integrations (`github`, `nvidia`). Ordinary GitHub `403`/`404`/`422` errors pass through without marking `github` down.
 2. **Diagnose**: NVIDIA SystemOne selects one deterministic remediation key from the safe whitelist (`retry_backoff`, `reload_env`, `reset_http_session`, `use_fallback_model`, `reconnect_livekit`, `pause_integration`, `escalate_to_user`). Errors, low confidence (`< NVIDIA_MIN_CONFIDENCE`), unknown verdicts, or NVIDIA self-failures default to `retry_backoff`.
-3. **Remediate & Retry**: Permanent errors (`401`/`403`/`404`, invalid key/model) escalate immediately without retry. Transient errors (`429` respecting `Retry-After`, timeouts, `5xx`) retry with exponential backoff and jitter up to `HEAL_MAX_ATTEMPTS` (default `5`) and `HEAL_BUDGET_SECONDS` (default `120`), then raise `IntegrationDown`.
-4. **Verify**: On success, the integration probe must pass twice consecutively before recovery is confirmed once. A background `watchdog` task probes integrations every `HEAL_WATCHDOG_INTERVAL` seconds (default `45`) during `session_2026` and is cancelled on shutdown.
+3. **Remediate & Retry**: Permanent errors (`401` invalid key/model) escalate immediately without retry. Transient errors (`429` respecting `Retry-After`, timeouts, `5xx`) retry with exponential backoff and jitter up to `HEAL_MAX_ATTEMPTS` (default `5`) and `HEAL_BUDGET_SECONDS` (default `120`), then raise `IntegrationDown`. Actions wire real session resets, env reload (`config.*`), LiveKit reconnect callback, and fallback models (note: an active Gemini Live WebSocket cannot change its key mid-session without reconnecting).
+4. **Verify**: On success, the integration probe must pass twice consecutively before recovery is confirmed once. `probe_gemini` pings a unary text endpoint (`GEMINI_PROBE_MODEL`, configurable via env; not the Realtime Live WebSocket model). A background `watchdog` enforces per-integration minimum probe intervals (`HEAL_PROBE_MIN_INTERVAL`, default `30s`) inside `HEAL_WATCHDOG_INTERVAL` (`45s`) cycles and is cancelled on shutdown.
+
+## Tool builder
+
+The voice-requested plugin builder (`src/assistant_2026/tool_builder/`) is **disabled by default** (`TOOL_BUILDER_ENABLED=false`).
+
+### Flow & State Machine
+`requested` → `spec_confirmed` → `triaged` → `building` → `testing` (`fixing` on retry) → `ready_for_review` → `installed_pending_restart` (via on-screen/CLI approval) → `active` (after restart + startup probe pass). Invalid, disallowed, exhausted, or tampered plugins transition to `rejected`, `failed`, or `quarantined`.
+
+1. **Request & Spec Readback**: Gemini calls `request_new_tool`, reads back the strictly validated `ToolSpec`, and waits for explicit confirmation before calling `confirm_tool_spec` (non-blocking background task).
+2. **Triage**: NVIDIA SystemOne classifies the request (`safe_template` / `needs_custom_code` / `reject`) and asks capability safety checks under `healing_guard()`. Low confidence triggers a clarifying question; secrets/filesystem/shell requests reject unless explicitly enabled.
+3. **Build, Scan & Sandbox**:
+   - **Path A (default)**: `http_get_json` declarative JSON specs run through a single pre-written executor (no LLM-generated executable code).
+   - **Path B (opt-in, `TOOL_BUILDER_ALLOW_CUSTOM_CODE=false` by default)**: `NvidiaCodeModelClient` generates candidate code/tests, which must pass AST static scanning (`scanner.py`), isolated subprocess tests/smoke tests (empty env with zero inherited secrets, temp dir, POSIX resource limits, hard wall-clock timeout), and two consecutive plugin probes within `TOOL_BUILDER_MAX_ITERATIONS` (`5`) and `TOOL_BUILDER_BUDGET_SECONDS` (`600`).
+4. **Human Approval & Startup Loading**: Code approval happens only via CLI (`python -m assistant_2026.tool_builder.approval approve <job_id>`) — never by voice. At startup, `load_approved_plugins()` verifies the stored SHA-256 hash and runs two consecutive sandbox probes; mismatches or double failures quarantine the plugin without affecting the rest of the assistant (`quarantine_plugin` remediation action applies only to failing plugins).
+
+### Explicit Unverified Items
+- Live `NVIDIA_CODE_MODEL` / `NVIDIA_CODE_URL` code generation against a real NVIDIA endpoint is not verified offline (unconfigured fails safely to `failed`).
+- Live `gemini-3.1-flash-live-preview` Audio/Live WebSocket behavior and hot tool reload on an active LiveKit session are not verified offline (new tools require restart).
+- Default subprocess isolation (`sandbox.py`) provides process isolation only, not a full VM/container security boundary unless Docker mode (`use_docker=True`) is supplied and available.

@@ -9,9 +9,11 @@ from typing import Any, Optional
 import aiohttp
 from livekit.agents import llm
 
+from .. import config
 from ..healing import (
     IntegrationDown,
     extract_retry_after,
+    get_active_runtime,
     heal,
     in_healing_guard,
     probe_nvidia,
@@ -19,6 +21,7 @@ from ..healing import (
 )
 
 logger = logging.getLogger("2026.nvidia")
+_REAL_CLIENT_SESSION = aiohttp.ClientSession
 
 DEFAULT_NVIDIA_URL = "https://integrate.api.nvidia.com/v1/systemone"
 DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-decision-8b"
@@ -92,8 +95,15 @@ class NvidiaClient:
                     or "No, false, unsafe, or not recommended given the state.",
                 }
 
+        runtime = get_active_runtime()
+        effective_model = self.model
+        if runtime is not None and runtime.fallback_models.get("nvidia"):
+            fallback = config.NVIDIA_FALLBACK_MODEL.strip()
+            if fallback:
+                effective_model = fallback
+
         payload = {
-            "model": self.model,
+            "model": effective_model,
             "state": state.strip(),
             "questions": {"decision": q_spec},
         }
@@ -102,29 +112,37 @@ class NvidiaClient:
             "Content-Type": "application/json",
         }
 
+        async def _post(http: aiohttp.ClientSession, *, pass_timeout: bool) -> dict[str, Any]:
+            req_kwargs: dict[str, Any] = {"json": payload, "headers": headers}
+            if pass_timeout:
+                req_kwargs["timeout"] = aiohttp.ClientTimeout(total=timeout)
+            async with http.post(self.endpoint, **req_kwargs) as resp:
+                if resp.status != 200:
+                    body = await resp.text()
+                    safe_body = redact_and_truncate(body, limit=160)
+                    retry_after = extract_retry_after(
+                        type("_RespErr", (), {"headers": resp.headers})()
+                    )
+                    logger.warning(
+                        "NVIDIA SystemOne returned HTTP %d: %s",
+                        resp.status,
+                        safe_body,
+                    )
+                    return {
+                        "error": f"NVIDIA API returned HTTP {resp.status}: {safe_body}",
+                        "status": resp.status,
+                        "retry_after": retry_after,
+                    }
+                return await resp.json()
+
         try:
             client_timeout = aiohttp.ClientTimeout(total=timeout)
-            async with aiohttp.ClientSession(timeout=client_timeout) as http:
-                async with http.post(
-                    self.endpoint, json=payload, headers=headers
-                ) as resp:
-                    if resp.status != 200:
-                        body = await resp.text()
-                        safe_body = redact_and_truncate(body, limit=160)
-                        retry_after = extract_retry_after(
-                            type("_RespErr", (), {"headers": resp.headers})()
-                        )
-                        logger.warning(
-                            "NVIDIA SystemOne returned HTTP %d: %s",
-                            resp.status,
-                            safe_body,
-                        )
-                        return {
-                            "error": f"NVIDIA API returned HTTP {resp.status}: {safe_body}",
-                            "status": resp.status,
-                            "retry_after": retry_after,
-                        }
-                    raw = await resp.json()
+            if runtime is not None and aiohttp.ClientSession is _REAL_CLIENT_SESSION:
+                shared_http = runtime.get_http_session("nvidia", timeout=timeout)
+                raw = await _post(shared_http, pass_timeout=True)
+            else:
+                async with aiohttp.ClientSession(timeout=client_timeout) as http:
+                    raw = await _post(http, pass_timeout=False)
         except Exception as e:
             safe_err = redact_and_truncate(e, limit=160)
             logger.warning("NVIDIA SystemOne request failed: %s", safe_err)
