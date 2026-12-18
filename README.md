@@ -35,28 +35,6 @@ A personal AI assistant and "best friend" built with LiveKit Agents and Google's
      python main.py dev
      ```
 
-## Neural Lab (browser, real backprop)
-
-`web/` contains a dependency-free neural network that runs and trains in the
-browser, rendered as a live 3D scene:
-
-```bash
-# open directly, or serve the folder
-python3 -m http.server 8080 --directory web
-# http://localhost:8080/neural_network.html
-```
-
-It is a real MLP (forward pass, backpropagation, SGD/momentum/Adam, finite-
-difference gradient checks), not a visual simulation. Dataset, architecture,
-activation, optimizer, learning rate, batch size, decision surface, neuron
-inspector, and JSON weight export/import are all live. Tests:
-
-```bash
-node --test web/nn.test.cjs
-```
-
-See [`web/README.md`](web/README.md) for details.
-
 ## Testing
 
 Run `python main.py dev`, then open the [LiveKit Agents Playground](https://agents-playground.livekit.io/), connect to your LiveKit Cloud project, and start speaking in English, Hindi, or Hinglish.
