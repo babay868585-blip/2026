@@ -25,6 +25,7 @@ from .healing import (
 )
 from .fs.project_map import ProjectMap
 from .instructions import AGENT_INSTRUCTIONS, compose_instructions
+from .logging_setup import close_logging, configure_logging
 from .memory import MemoryManager, TranscriptHook
 from .tool_builder.loader import load_approved_plugins, quarantine_plugin_job
 from .tool_builder.notify import ToolNotifier
@@ -85,6 +86,7 @@ server = AgentServer()
 @server.rtc_session()
 async def session_2026(ctx: agents.JobContext) -> None:
     """Handle an incoming LiveKit RTC session using Gemini Live native audio."""
+    configure_logging()
     await ctx.connect()
 
     session_id = str(uuid.uuid4())
@@ -196,21 +198,24 @@ async def session_2026(ctx: agents.JobContext) -> None:
         set_active_runtime(None)
         await healing_runtime.close()
 
-        if memory is None:
-            return
-        logger.info(
-            "Session %s ended (%s) — consolidating memory", session_id[:8], reason
-        )
         try:
-            await memory.drain_pending()
-            await memory.consolidate_session()
-        except Exception as e:
-            logger.warning(
-                "Memory consolidation failed: %s",
-                redact_and_truncate(e, limit=200),
+            if memory is None:
+                return
+            logger.info(
+                "Session %s ended (%s) — consolidating memory", session_id[:8], reason
             )
+            try:
+                await memory.drain_pending()
+                await memory.consolidate_session()
+            except Exception as e:
+                logger.warning(
+                    "Memory consolidation failed: %s",
+                    redact_and_truncate(e, limit=200),
+                )
+            finally:
+                await memory.close()
         finally:
-            await memory.close()
+            close_logging()
 
     ctx.add_shutdown_callback(_on_shutdown)
 
@@ -277,6 +282,7 @@ async def session_2026(ctx: agents.JobContext) -> None:
 
 def main() -> None:
     """Run the LiveKit agent CLI."""
+    configure_logging()
     agents.cli.run_app(server)
 
 

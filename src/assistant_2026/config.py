@@ -62,6 +62,7 @@ def reload_env() -> None:
     global FS_ENABLED, FS_CONFIRM_DESTRUCTIVE, FS_CONFIRM_BYTES
     global FS_REVEAL_SECRETS, FS_GIT_SNAPSHOT, FS_TRASH_MAX_MB, FS_MAP_PROMPT_CHARS
     global FS_TRASH_DIR, FS_AUDIT_LOG, PROJECT_MAP_JSON, PROJECT_MAP_MD, FS_NOTICES_LOG
+    global LOG_DIR, LOG_MAX_BYTES, LOG_BACKUP_COUNT, LOG_FILE_ENABLED
 
     if os.getenv("ASSISTANT_2026_SKIP_DOTENV", "") != "1":
         load_dotenv(PROJECT_ROOT / ".env", override=False)
@@ -133,6 +134,11 @@ def reload_env() -> None:
     FS_NOTICES_LOG = _env_path("FS_NOTICES_LOG", DATA_DIR / "fs_notices.jsonl")
     PROJECT_MAP_JSON = _env_path("PROJECT_MAP_JSON", DATA_DIR / "project_map.json")
     PROJECT_MAP_MD = _env_path("PROJECT_MAP_MD", PROJECT_ROOT / "PROJECT_MAP.md")
+
+    LOG_DIR = _env_path("LOG_DIR", DATA_DIR / "logs")
+    LOG_MAX_BYTES = max(1024, _env_int("LOG_MAX_BYTES", 2_097_152))
+    LOG_BACKUP_COUNT = max(1, _env_int("LOG_BACKUP_COUNT", 3))
+    LOG_FILE_ENABLED = _env_bool("LOG_FILE_ENABLED", True)
 
 
 MAX_INSTRUCTIONS = 32000

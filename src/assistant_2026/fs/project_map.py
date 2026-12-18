@@ -235,9 +235,17 @@ class ProjectMap:
             return True
         if rel_posix == "data/fs_trash" or rel_posix.startswith("data/fs_trash/"):
             return True
+        if rel_posix == "data/logs" or rel_posix.startswith("data/logs/"):
+            return True
         trash_real = Path(os.path.realpath(config.FS_TRASH_DIR))
+        log_real = Path(os.path.realpath(config.LOG_DIR))
         p_real = Path(os.path.realpath(abs_path))
-        if p_real == trash_real or p_real.is_relative_to(trash_real):
+        if (
+            p_real == trash_real
+            or p_real.is_relative_to(trash_real)
+            or p_real == log_real
+            or p_real.is_relative_to(log_real)
+        ):
             return True
         return False
 

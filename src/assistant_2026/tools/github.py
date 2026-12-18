@@ -15,6 +15,7 @@ import os
 import re
 import stat
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -34,6 +35,7 @@ from ..healing import (
     probe_github,
     redact_and_truncate,
 )
+from ..logging_setup import log_command_output
 
 logger = logging.getLogger("2026.tools.github")
 _REAL_CLIENT_SESSION = aiohttp.ClientSession
@@ -334,6 +336,7 @@ class GitHubClient:
         proc_env = os.environ.copy()
         if env:
             proc_env.update(env)
+        t0 = time.monotonic()
         proc = await asyncio.create_subprocess_exec(
             "git",
             *args,
@@ -346,7 +349,17 @@ class GitHubClient:
         tok = self.config.token
         out = out_b.decode("utf-8", errors="replace").replace(tok, "***").strip()
         err = err_b.decode("utf-8", errors="replace").replace(tok, "***").strip()
-        return proc.returncode or 0, out, err
+        rc = proc.returncode or 0
+        log_command_output(
+            "git",
+            "git " + " ".join(args[:4]),
+            ok=(rc == 0),
+            exit_code=rc,
+            duration_ms=(time.monotonic() - t0) * 1000.0,
+            output=out,
+            error=err,
+        )
+        return rc, out, err
 
     async def push_project(
         self,

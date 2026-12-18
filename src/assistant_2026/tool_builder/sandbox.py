@@ -15,12 +15,14 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping, Optional
 
 from .. import config
 from ..healing import redact_and_truncate
+from ..logging_setup import log_command_output
 
 logger = logging.getLogger("2026.tool_builder.sandbox")
 
@@ -120,6 +122,7 @@ async def run_in_sandbox(
         if include_src_path:
             clean_env["PYTHONPATH"] = str(config.PROJECT_ROOT / "src")
 
+        t0 = time.monotonic()
         preexec = _posix_resource_limits if (os.name == "posix" and not use_docker) else None
         proc = await asyncio.create_subprocess_exec(
             *args,
@@ -138,6 +141,14 @@ async def run_in_sandbox(
                 await proc.communicate()
             except Exception:
                 pass
+            log_command_output(
+                "sandbox",
+                "unittest" if unittest_discover else "python -c",
+                ok=False,
+                exit_code=-1,
+                duration_ms=(time.monotonic() - t0) * 1000.0,
+                error=f"Sandbox timed out after {limit_s:.1f}s",
+            )
             return SandboxResult(
                 ok=False,
                 returncode=-1,
@@ -156,6 +167,15 @@ async def run_in_sandbox(
             limit=2000,
         )
         rc = proc.returncode if proc.returncode is not None else -1
+        log_command_output(
+            "sandbox",
+            "unittest" if unittest_discover else "python -c",
+            ok=(rc == 0),
+            exit_code=rc,
+            duration_ms=(time.monotonic() - t0) * 1000.0,
+            output=stdout or stderr,
+            error=stderr or stdout,
+        )
         return SandboxResult(
             ok=(rc == 0),
             returncode=rc,

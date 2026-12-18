@@ -93,6 +93,17 @@ Conversation turns are captured live during each session via `TranscriptHook` in
 
 Runtime paths can be overridden with `MEMORY_DATA_DIR` or `MEMORY_DB_PATH`.
 
+## Logging
+
+2026 writes four separate rotating log files under `data/logs/` (gitignored, redacted of API keys/tokens, configured via `LOG_FILE_ENABLED`, `LOG_DIR`, `LOG_MAX_BYTES`, and `LOG_BACKUP_COUNT`):
+
+- `data/logs/errors.log` — all `WARNING+` errors across `2026.*` modules.
+- `data/logs/outputs.log` — tool executions (`files`, `github`, `nvidia`) and subprocess command outputs/exit codes (`git`, `py_compile`, unit tests, sandbox runs).
+- `data/logs/healing.log` — watchdog probe checks, incidents, NVIDIA triage choices, and recoveries.
+- `data/logs/session.log` — session startup/shutdown, LiveKit events, memory operations, and tool-builder lifecycle.
+
+You or 2026 can inspect any log directly using `files(action="logs", path="errors.log")` or `files(action="read", path="data/logs/outputs.log")`.
+
 ## Self-healing loop
 
 Idempotent integration calls (`gemini`, `nvidia`, `github` read-only `GET`, `memory` reads) and background `livekit` / service health checks run through `src/assistant_2026/healing.py`:
