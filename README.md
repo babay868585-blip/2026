@@ -92,3 +92,12 @@ Currently configured with `gemini-3.1-flash-live-preview` (voice `"Kore"`) for l
 Conversation turns are captured live during each session via `TranscriptHook` into SQLite (`data/memory_2026.db`, gitignored) and consolidated on session shutdown into semantic facts, session summaries, learned workflows, preference rules, and a relational knowledge graph (`memory_nodes` / `memory_edges`) using Gemini Flash (with local regex fallback when offline). On subsequent sessions, `MemoryManager` runs an inductive PyTorch / PyG **MixHop + N-GCN** engine (`src/assistant_2026/memory/graph_gnn.py`) over the relational graph to score multi-hop facts and associative insights within the system prompt budget (`prompt_budget.py`).
 
 Runtime paths can be overridden with `MEMORY_DATA_DIR` or `MEMORY_DB_PATH`.
+
+## Self-healing loop
+
+Idempotent integration calls (`gemini`, `nvidia`, `github` read-only `GET`, `memory` reads) and background `livekit` / service health checks run through `src/assistant_2026/healing.py`:
+
+1. **Report**: First failure logs the redacted error (max 200 chars), writes to `MemoryManager.record_failure`, and briefly notifies the user once via Gemini (falling back to console logs if Gemini itself is down).
+2. **Diagnose**: NVIDIA SystemOne selects one deterministic remediation key from the safe whitelist (`retry_backoff`, `reload_env`, `reset_http_session`, `use_fallback_model`, `reconnect_livekit`, `pause_integration`, `escalate_to_user`). Errors, low confidence (`< NVIDIA_MIN_CONFIDENCE`), unknown verdicts, or NVIDIA self-failures default to `retry_backoff`.
+3. **Remediate & Retry**: Permanent errors (`401`/`403`/`404`, invalid key/model) escalate immediately without retry. Transient errors (`429` respecting `Retry-After`, timeouts, `5xx`) retry with exponential backoff and jitter up to `HEAL_MAX_ATTEMPTS` (default `5`) and `HEAL_BUDGET_SECONDS` (default `120`), then raise `IntegrationDown`.
+4. **Verify**: On success, the integration probe must pass twice consecutively before recovery is confirmed once. A background `watchdog` task probes integrations every `HEAL_WATCHDOG_INTERVAL` seconds (default `45`) during `session_2026` and is cancelled on shutdown.

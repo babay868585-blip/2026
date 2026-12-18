@@ -9,6 +9,15 @@ from typing import Any, Optional
 import aiohttp
 from livekit.agents import llm
 
+from ..healing import (
+    IntegrationDown,
+    extract_retry_after,
+    heal,
+    in_healing_guard,
+    probe_nvidia,
+    redact_and_truncate,
+)
+
 logger = logging.getLogger("2026.nvidia")
 
 DEFAULT_NVIDIA_URL = "https://integrate.api.nvidia.com/v1/systemone"
@@ -101,18 +110,25 @@ class NvidiaClient:
                 ) as resp:
                     if resp.status != 200:
                         body = await resp.text()
+                        safe_body = redact_and_truncate(body, limit=160)
+                        retry_after = extract_retry_after(
+                            type("_RespErr", (), {"headers": resp.headers})()
+                        )
                         logger.warning(
                             "NVIDIA SystemOne returned HTTP %d: %s",
                             resp.status,
-                            body[:200],
+                            safe_body,
                         )
                         return {
-                            "error": f"NVIDIA API returned HTTP {resp.status}: {body[:160]}"
+                            "error": f"NVIDIA API returned HTTP {resp.status}: {safe_body}",
+                            "status": resp.status,
+                            "retry_after": retry_after,
                         }
                     raw = await resp.json()
         except Exception as e:
-            logger.warning("NVIDIA SystemOne request failed: %s", e)
-            return {"error": f"NVIDIA API request failed: {e}"}
+            safe_err = redact_and_truncate(e, limit=160)
+            logger.warning("NVIDIA SystemOne request failed: %s", safe_err)
+            return {"error": f"NVIDIA API request failed: {safe_err}"}
 
         answer = (raw.get("answers") or {}).get("decision") or {}
         probs = answer.get("probabilities") or {}
@@ -163,6 +179,21 @@ def format_nvidia_result(result: dict[str, Any]) -> str:
     )
 
 
+class _NvidiaQueryError(RuntimeError):
+    """Internal error wrapper so transient NVIDIA query errors enter healing."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        retry_after: float | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.retry_after = retry_after
+
+
 @llm.function_tool(
     name="consult_nvidia",
     description=(
@@ -190,16 +221,44 @@ async def consult_nvidia(
         false_criteria: Optional description of when the answer should be no/false (for yes/no questions).
     """
     client = NvidiaClient()
-    result = await client.query(
-        state=state,
-        question=question,
-        options=options,
-        true_criteria=true_criteria,
-        false_criteria=false_criteria,
-    )
+
+    async def _call() -> dict[str, Any]:
+        res = await client.query(
+            state=state,
+            question=question,
+            options=options,
+            true_criteria=true_criteria,
+            false_criteria=false_criteria,
+        )
+        if "error" in res:
+            raise _NvidiaQueryError(
+                str(res["error"]),
+                status=res.get("status"),
+                retry_after=res.get("retry_after"),
+            )
+        return res
+
+    if in_healing_guard():
+        result = await client.query(
+            state=state,
+            question=question,
+            options=options,
+            true_criteria=true_criteria,
+            false_criteria=false_criteria,
+        )
+    else:
+        try:
+            result = await heal(
+                "nvidia",
+                _call,
+                lambda: probe_nvidia(client),
+            )
+        except IntegrationDown as exc:
+            result = {"error": exc.reason}
+
     logger.info(
         "NVIDIA tool consulted: verdict=%s confidence=%s",
-        result.get("verdict", result.get("error")),
+        redact_and_truncate(result.get("verdict", result.get("error")), limit=120),
         result.get("confidence"),
     )
     return format_nvidia_result(result)

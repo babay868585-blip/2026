@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import uuid
 
@@ -10,7 +11,23 @@ from livekit import agents
 from livekit.agents import Agent, AgentServer, AgentSession
 from livekit.plugins import google as google_plugin
 
-from .config import DB_PATH, GEMINI_API_KEY
+from .config import (
+    DB_PATH,
+    GEMINI_API_KEY,
+    HEAL_BUDGET_SECONDS,
+    HEAL_MAX_ATTEMPTS,
+    HEAL_WATCHDOG_INTERVAL,
+)
+from .healing import (
+    HealingRuntime,
+    IntegrationDown,
+    heal,
+    probe_gemini,
+    probe_memory,
+    redact_and_truncate,
+    set_active_runtime,
+    watchdog,
+)
 from .instructions import AGENT_INSTRUCTIONS, compose_instructions
 from .memory import MemoryManager, TranscriptHook
 from .tools import consult_nvidia, github
@@ -42,11 +59,23 @@ async def session_2026(ctx: agents.JobContext) -> None:
     session_id = str(uuid.uuid4())
     memory: MemoryManager | None = None
     memory_block = ""
+    healing_runtime = HealingRuntime(room=ctx.room)
+    set_active_runtime(healing_runtime)
+    watchdog_task: asyncio.Task[None] | None = None
 
     try:
         memory = MemoryManager(str(DB_PATH), session_id)
         await memory.initialize()
-        context = await memory.retrieve_context()
+        healing_runtime.memory = memory
+        context = await heal(
+            "memory",
+            memory.retrieve_context,
+            lambda: probe_memory(memory),
+            report=healing_runtime.report,
+            actions=healing_runtime.build_actions(),
+            max_attempts=HEAL_MAX_ATTEMPTS,
+            budget_s=HEAL_BUDGET_SECONDS,
+        )
         memory_block = memory.build_memory_block(context)
         graph_stats = context.get("graph_stats") or {}
         logger.info(
@@ -57,10 +86,14 @@ async def session_2026(ctx: agents.JobContext) -> None:
             graph_stats.get("edges", 0),
         )
     except Exception as e:
-        logger.warning("Memory unavailable — running without it: %s", e)
+        logger.warning(
+            "Memory unavailable — running without it: %s",
+            redact_and_truncate(e, limit=200),
+        )
         if memory is not None:
             await memory.close()
         memory = None
+        healing_runtime.memory = None
         memory_block = ""
 
     instructions = compose_instructions(memory_block)
@@ -77,11 +110,21 @@ async def session_2026(ctx: agents.JobContext) -> None:
             context_window_compression=context_window_compression,
         ),
     )
+    healing_runtime.session = session
 
     if memory is not None:
         TranscriptHook(session, memory).attach()
 
     async def _on_shutdown(reason: str) -> None:
+        if watchdog_task is not None and not watchdog_task.done():
+            watchdog_task.cancel()
+            try:
+                await watchdog_task
+            except asyncio.CancelledError:
+                pass
+        set_active_runtime(None)
+        await healing_runtime.close()
+
         if memory is None:
             return
         logger.info(
@@ -91,7 +134,10 @@ async def session_2026(ctx: agents.JobContext) -> None:
             await memory.drain_pending()
             await memory.consolidate_session()
         except Exception as e:
-            logger.warning("Memory consolidation failed: %s", e)
+            logger.warning(
+                "Memory consolidation failed: %s",
+                redact_and_truncate(e, limit=200),
+            )
         finally:
             await memory.close()
 
@@ -102,12 +148,28 @@ async def session_2026(ctx: agents.JobContext) -> None:
         agent=Agent2026(instructions=instructions),
     )
 
-    await session.generate_reply(
-        instructions=(
-            "Give a warm, casual greeting in Hinglish like a best friend picking up a call, "
-            "and ask how they are doing today."
-        )
+    watchdog_task = asyncio.create_task(
+        watchdog(runtime=healing_runtime, interval_s=HEAL_WATCHDOG_INTERVAL),
+        name="2026-healing-watchdog",
     )
+
+    try:
+        await heal(
+            "gemini",
+            lambda: session.generate_reply(
+                instructions=(
+                    "Give a warm, casual greeting in Hinglish like a best friend picking up a call, "
+                    "and ask how they are doing today."
+                )
+            ),
+            probe_gemini,
+            report=healing_runtime.report,
+            actions=healing_runtime.build_actions(),
+            max_attempts=HEAL_MAX_ATTEMPTS,
+            budget_s=HEAL_BUDGET_SECONDS,
+        )
+    except IntegrationDown as e:
+        logger.warning("Initial Gemini greeting failed: %s", redact_and_truncate(e, limit=200))
 
 
 def main() -> None:

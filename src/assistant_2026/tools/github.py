@@ -24,6 +24,14 @@ import aiohttp
 from livekit.agents import llm
 
 from ..config import PROJECT_ROOT
+from ..healing import (
+    IntegrationDown,
+    extract_retry_after,
+    heal,
+    in_healing_guard,
+    probe_github,
+    redact_and_truncate,
+)
 
 logger = logging.getLogger("2026.tools.github")
 
@@ -97,9 +105,16 @@ SEARCH_KINDS = {
 class GitHubError(RuntimeError):
     """User-facing GitHub configuration or API error."""
 
-    def __init__(self, message: str, *, status: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int | None = None,
+        retry_after: float | None = None,
+    ) -> None:
         super().__init__(message)
         self.status = status
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,6 +233,7 @@ class GitHubClient:
         json_body: Optional[dict[str, Any]] = None,
     ) -> Any:
         cfg = self.config
+        verb = method.upper()
         url = f"{cfg.api_url}/{path.lstrip('/')}"
         headers = {
             "Authorization": f"Bearer {cfg.token}",
@@ -226,38 +242,49 @@ class GitHubClient:
             "User-Agent": "assistant-2026-github-tool",
         }
         timeout = aiohttp.ClientTimeout(total=cfg.timeout)
-        try:
-            async with aiohttp.ClientSession(timeout=timeout) as http:
-                async with http.request(
-                    method.upper(),
-                    url,
-                    headers=headers,
-                    params=params,
-                    json=json_body,
-                ) as resp:
-                    text = await resp.text()
-                    if resp.status >= 400:
-                        msg = text
+
+        async def _send_once() -> Any:
+            try:
+                async with aiohttp.ClientSession(timeout=timeout) as http:
+                    async with http.request(
+                        verb,
+                        url,
+                        headers=headers,
+                        params=params,
+                        json=json_body,
+                    ) as resp:
+                        text = await resp.text()
+                        if resp.status >= 400:
+                            msg = text
+                            try:
+                                msg = json.loads(text).get("message", text)
+                            except Exception:
+                                pass
+                            msg = msg.replace(cfg.token, "***")
+                            retry_after = extract_retry_after(
+                                type("_RespErr", (), {"headers": resp.headers})()
+                            )
+                            raise GitHubError(
+                                f"GitHub API {verb} {path} failed ({resp.status}): {msg}",
+                                status=resp.status,
+                                retry_after=retry_after,
+                            )
+                        if not text.strip():
+                            return {}
                         try:
-                            msg = json.loads(text).get("message", text)
-                        except Exception:
-                            pass
-                        msg = msg.replace(cfg.token, "***")
-                        raise GitHubError(
-                            f"GitHub API {method.upper()} {path} failed ({resp.status}): {msg}",
-                            status=resp.status,
-                        )
-                    if not text.strip():
-                        return {}
-                    try:
-                        return json.loads(text)
-                    except json.JSONDecodeError:
-                        return {"raw": text}
-        except GitHubError:
-            raise
-        except Exception as exc:
-            safe = str(exc).replace(cfg.token, "***")
-            raise GitHubError(f"GitHub request failed: {safe}") from exc
+                            return json.loads(text)
+                        except json.JSONDecodeError:
+                            return {"raw": text}
+            except GitHubError:
+                raise
+            except Exception as exc:
+                safe = str(exc).replace(cfg.token, "***")
+                raise GitHubError(f"GitHub request failed: {safe}") from exc
+
+        # Only wrap strictly idempotent read requests; never auto-retry writes/deletes/merges.
+        if verb in {"GET", "HEAD"} and not in_healing_guard():
+            return await heal("github", _send_once, lambda: probe_github(self))
+        return await _send_once()
 
     async def _resolve_slug_with_me(self, repo_arg: str = "") -> str:
         cfg = self.config
@@ -1147,9 +1174,11 @@ async def github(
         )
         logger.info("github %s -> %s", action, _trim(result, 120))
         return result
-    except GitHubError as exc:
-        logger.warning("github %s error: %s", action, exc)
-        return f"GitHub error: {exc}"
+    except (GitHubError, IntegrationDown) as exc:
+        safe = redact_and_truncate(exc, limit=200)
+        logger.warning("github %s error: %s", action, safe)
+        return f"GitHub error: {safe}"
     except Exception as exc:
-        logger.exception("Unexpected github %s failure", action)
-        return f"GitHub error: {exc}"
+        safe = redact_and_truncate(exc, limit=200)
+        logger.warning("Unexpected github %s failure: %s", action, safe)
+        return f"GitHub error: {safe}"
