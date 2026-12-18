@@ -1,7 +1,4 @@
-"""
-memory/memory_manager.py
-Core memory engine for 2026 — handles capture, storage, consolidation, retrieval.
-"""
+"""Core memory engine for 2026: capture, storage, consolidation, and retrieval."""
 
 import asyncio
 import datetime
@@ -15,6 +12,7 @@ from typing import Optional
 
 import aiosqlite
 
+from .graph_gnn import RelationalGraphEngine
 from .permanent import permanent_facts, render_block
 
 logger = logging.getLogger("2026.memory")
@@ -94,6 +92,34 @@ CREATE TABLE IF NOT EXISTS failure_log (
 
 CREATE INDEX IF NOT EXISTS idx_fail_session ON failure_log(session_id);
 CREATE INDEX IF NOT EXISTS idx_fail_created ON failure_log(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS memory_nodes (
+    node_id      TEXT PRIMARY KEY,
+    node_type    TEXT NOT NULL CHECK(node_type IN ('fact', 'entity', 'session', 'topic', 'preference', 'procedure', 'failure')),
+    ref_table    TEXT,
+    ref_id       TEXT,
+    label        TEXT NOT NULL,
+    category     TEXT NOT NULL DEFAULT 'other',
+    importance   REAL NOT NULL DEFAULT 5.0,
+    created_at   TEXT NOT NULL,
+    updated_at   TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_gnodes_type ON memory_nodes(node_type);
+
+CREATE TABLE IF NOT EXISTS memory_edges (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    src_node   TEXT NOT NULL,
+    dst_node   TEXT NOT NULL,
+    relation   TEXT NOT NULL,
+    weight     REAL NOT NULL DEFAULT 1.0,
+    session_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    UNIQUE(src_node, dst_node, relation)
+);
+
+CREATE INDEX IF NOT EXISTS idx_gedges_src ON memory_edges(src_node);
+CREATE INDEX IF NOT EXISTS idx_gedges_dst ON memory_edges(dst_node);
 """
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -183,7 +209,7 @@ class MemoryManager:
     Handles all persistent memory for 2026.
 
     Usage:
-        mem = MemoryManager("memory/memory_2026.db", session_id)
+        mem = MemoryManager("data/memory_2026.db", session_id)
         await mem.initialize()
         # ... session runs, capture_turn() called ...
         await mem.consolidate_session()
@@ -192,13 +218,29 @@ class MemoryManager:
 
     SIMILARITY_THRESHOLD = 0.82  # facts above this are considered duplicates
 
-    def __init__(self, db_path: str, session_id: str) -> None:
+    def __init__(
+        self,
+        db_path: str,
+        session_id: str,
+        *,
+        graph_model_path: Optional[str] = None,
+        enable_graph: bool = True,
+    ) -> None:
         self.db_path = db_path
         self.session_id = session_id
         self.db: Optional[aiosqlite.Connection] = None
         self._captured_turns: list[tuple[str, str]] = []
         self._pending_tasks: list[asyncio.Task] = []
         self._closed = False
+        self.enable_graph = enable_graph
+        default_weights = (
+            graph_model_path
+            if graph_model_path is not None
+            else os.path.splitext(db_path)[0] + "_mixhop.pt"
+        )
+        self.graph_engine: Optional[RelationalGraphEngine] = (
+            RelationalGraphEngine(default_weights) if enable_graph else None
+        )
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 
@@ -215,6 +257,8 @@ class MemoryManager:
         )
         await self.db.commit()
         await self._seed_permanent_facts()
+        if self.enable_graph:
+            await self._backfill_graph_if_needed()
         logger.info("Memory DB ready at %s (session %s)", self.db_path, self.session_id[:8])
 
     async def _seed_permanent_facts(self) -> None:
@@ -365,6 +409,12 @@ class MemoryManager:
             topics=result.get("topics", []),
         )
         await self._mark_turns_consolidated()
+        if self.enable_graph:
+            await self._sync_session_graph(
+                summary=result.get("summary", ""),
+                mood=result.get("mood", ""),
+                topics=result.get("topics", []),
+            )
         logger.info("Consolidation complete for session %s", self.session_id[:8])
 
     def _build_transcript(self) -> str:
@@ -642,15 +692,16 @@ class MemoryManager:
 
     # ── Retrieval ─────────────────────────────────────────────────────────────
 
-    async def retrieve_context(self) -> dict:
+    async def retrieve_context(self, query: str = "") -> dict:
         """
         Fetch everything 2026 needs to remember at the start of a session:
         - Last 5 session summaries
-        - Top 50 facts (by importance, then recency)
+        - Top 50 facts (by importance, then recency, refined by MixHop/N-GCN)
         - Last 12 turns from the most recent previous session
         - Top 10 learned procedures
         - Top 15 preference rules
         - Last 8 failures
+        - Multi-hop relational graph insights & stats
         """
         ctx: dict = {
             "session_summaries": [],
@@ -659,6 +710,8 @@ class MemoryManager:
             "procedures": [],
             "preferences": [],
             "failures": [],
+            "graph_insights": [],
+            "graph_stats": {"nodes": 0, "edges": 0, "hop_profile": {}},
         }
         if self.db is None:
             return ctx
@@ -669,6 +722,8 @@ class MemoryManager:
             ctx["procedures"] = await self._get_procedures(limit=10)
             ctx["preferences"] = await self._get_preferences(limit=15)
             ctx["failures"] = await self._get_recent_failures(limit=8)
+            if self.enable_graph and self.graph_engine is not None:
+                await self._apply_graph_ranking(ctx, query)
         except Exception as e:
             logger.error("retrieve_context failed: %s", e)
         return ctx
@@ -699,7 +754,7 @@ class MemoryManager:
 
     async def _get_top_facts(self, limit: int) -> list[dict]:
         cursor = await self.db.execute(
-            """SELECT fact, category, importance, last_accessed
+            """SELECT id, fact, category, importance, last_accessed
                FROM semantic_memory
                WHERE category != 'permanent'
                ORDER BY importance DESC, last_accessed DESC
@@ -709,6 +764,7 @@ class MemoryManager:
         rows = await cursor.fetchall()
         return [
             {
+                "id": row["id"],
                 "text": row["fact"],
                 "category": row["category"],
                 "importance": row["importance"],
@@ -750,7 +806,8 @@ class MemoryManager:
         if self._closed or self.db is None:
             return
         try:
-            await self.db.execute(
+            now = _now()
+            cursor = await self.db.execute(
                 """INSERT INTO failure_log
                    (user_message, tool, reason, args_json, session_id, created_at)
                    VALUES (?, ?, ?, ?, ?, ?)""",
@@ -760,9 +817,31 @@ class MemoryManager:
                     reason[:500],
                     json.dumps(args or {}, ensure_ascii=False),
                     self.session_id,
-                    _now(),
+                    now,
                 ),
             )
+            failure_id = cursor.lastrowid
+            if self.enable_graph and failure_id is not None:
+                f_node = f"failure:{failure_id}"
+                t_node = f"topic:{_slug(tool or 'unknown')}"
+                s_node = f"session:{self.session_id}"
+                await self._upsert_graph_node(
+                    f_node,
+                    "failure",
+                    f"Wrong tool {tool}: {reason[:120]}",
+                    ref_table="failure_log",
+                    ref_id=str(failure_id),
+                    importance=8.0,
+                    now=now,
+                )
+                await self._upsert_graph_node(
+                    t_node, "topic", tool or "tool", importance=6.0, now=now
+                )
+                await self._upsert_graph_node(
+                    s_node, "session", f"Session {self.session_id[:8]}", importance=5.0, now=now
+                )
+                await self._upsert_graph_edge(f_node, t_node, "FAILED_ON", 1.0, self.session_id, now)
+                await self._upsert_graph_edge(f_node, s_node, "FAILED_IN", 1.0, self.session_id, now)
             await self.db.commit()
         except Exception as e:
             logger.warning("record_failure failed: %s", e)
@@ -935,6 +1014,14 @@ class MemoryManager:
                 )
             lines.append("")
 
+        insights = context.get("graph_insights", [])
+        if insights:
+            lines.append(">> MULTI-HOP RELATIONAL CONTEXT (MixHop / N-GCN)")
+            for ins in insights[:6]:
+                hop_tag = f"{ins['hop']}-hop" if ins.get("hop") else "graph"
+                lines.append(f"  - [{hop_tag} | {ins['node_type']}] {ins['label']}")
+            lines.append("")
+
         lines.append("Use ALL of the above naturally in conversation.")
         lines.append("Never say 'according to my memory' - just know it.")
         lines.append("=" * 42)
@@ -957,10 +1044,451 @@ class MemoryManager:
             body += suffix
         return body
 
+    # ── Relational Knowledge Graph (MixHop & N-GCN) ───────────────────────────
+
+    async def _upsert_graph_node(
+        self,
+        node_id: str,
+        node_type: str,
+        label: str,
+        *,
+        ref_table: str = "",
+        ref_id: str = "",
+        category: str = "other",
+        importance: float = 5.0,
+        now: str | None = None,
+    ) -> None:
+        if self.db is None or not label.strip():
+            return
+        ts = now or _now()
+        await self.db.execute(
+            """INSERT INTO memory_nodes
+                   (node_id, node_type, ref_table, ref_id, label, category, importance, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(node_id) DO UPDATE SET
+                   label = excluded.label,
+                   category = excluded.category,
+                   importance = MAX(memory_nodes.importance, excluded.importance),
+                   updated_at = excluded.updated_at""",
+            (node_id, node_type, ref_table, ref_id, label.strip(), category, float(importance), ts, ts),
+        )
+
+    async def _upsert_graph_edge(
+        self,
+        src_node: str,
+        dst_node: str,
+        relation: str,
+        weight: float,
+        session_id: str,
+        now: str | None = None,
+    ) -> None:
+        if self.db is None or src_node == dst_node:
+            return
+        ts = now or _now()
+        await self.db.execute(
+            """INSERT INTO memory_edges (src_node, dst_node, relation, weight, session_id, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(src_node, dst_node, relation) DO UPDATE SET
+                   weight = MAX(memory_edges.weight, excluded.weight)""",
+            (src_node, dst_node, relation, float(weight), session_id, ts),
+        )
+
+    async def _backfill_graph_if_needed(self) -> None:
+        """Migrate pre-existing flat SQLite memory rows into the relational graph."""
+        if self.db is None:
+            return
+        count_row = await (await self.db.execute("SELECT COUNT(*) AS n FROM memory_nodes")).fetchone()
+        if count_row and count_row["n"] > 0:
+            return
+
+        now = _now()
+        sessions = await (
+            await self.db.execute(
+                "SELECT session_id, summary, mood, topics FROM session_index WHERE summary IS NOT NULL AND summary != ''"
+            )
+        ).fetchall()
+        for s in sessions:
+            s_node = f"session:{s['session_id']}"
+            await self._upsert_graph_node(
+                s_node,
+                "session",
+                s["summary"] or f"Session {s['session_id'][:8]}",
+                ref_table="session_index",
+                ref_id=s["session_id"],
+                category=s["mood"] or "neutral",
+                importance=6.0,
+                now=now,
+            )
+            try:
+                topics = json.loads(s["topics"]) if s["topics"] else []
+            except Exception:
+                topics = []
+            for topic in topics:
+                t_clean = str(topic).strip()
+                if not t_clean:
+                    continue
+                t_node = f"topic:{_slug(t_clean)}"
+                await self._upsert_graph_node(t_node, "topic", t_clean, importance=6.0, now=now)
+                await self._upsert_graph_edge(s_node, t_node, "HAS_TOPIC", 0.9, s["session_id"], now)
+
+        facts = await (
+            await self.db.execute(
+                "SELECT id, fact, category, importance, source_session FROM semantic_memory WHERE category != 'permanent'"
+            )
+        ).fetchall()
+        for f in facts:
+            f_node = f"fact:{f['id']}"
+            await self._upsert_graph_node(
+                f_node,
+                "fact",
+                f["fact"],
+                ref_table="semantic_memory",
+                ref_id=str(f["id"]),
+                category=f["category"],
+                importance=float(f["importance"]),
+                now=now,
+            )
+            s_node = f"session:{f['source_session']}"
+            await self._upsert_graph_edge(f_node, s_node, "MENTIONED_IN", 1.0, f["source_session"], now)
+            for ent in _extract_entities(f["fact"]):
+                e_node = f"entity:{_slug(ent)}"
+                await self._upsert_graph_node(e_node, "entity", ent, importance=7.0, now=now)
+                await self._upsert_graph_edge(f_node, e_node, "ABOUT_ENTITY", 1.0, f["source_session"], now)
+
+        await self.db.commit()
+
+    async def _sync_session_graph(
+        self,
+        summary: str = "",
+        mood: str = "",
+        topics: Optional[list] = None,
+    ) -> None:
+        """Materialize session facts, entities, preferences, and procedures into graph tables."""
+        if self.db is None:
+            return
+        now = _now()
+        s_node = f"session:{self.session_id}"
+        await self._upsert_graph_node(
+            s_node,
+            "session",
+            summary or f"Session {self.session_id[:8]}",
+            ref_table="session_index",
+            ref_id=self.session_id,
+            category=mood or "neutral",
+            importance=6.0,
+            now=now,
+        )
+
+        # Link sequential sessions for multi-hop temporal continuity
+        prev_row = await (
+            await self.db.execute(
+                """SELECT session_id FROM session_index
+                   WHERE session_id != ? AND summary IS NOT NULL AND summary != ''
+                   ORDER BY started_at DESC LIMIT 1""",
+                (self.session_id,),
+            )
+        ).fetchone()
+        if prev_row:
+            await self._upsert_graph_edge(
+                f"session:{prev_row['session_id']}", s_node, "NEXT_SESSION", 0.7, self.session_id, now
+            )
+
+        topic_nodes: list[str] = []
+        for topic in topics or []:
+            t_clean = str(topic).strip()
+            if not t_clean:
+                continue
+            t_node = f"topic:{_slug(t_clean)}"
+            topic_nodes.append(t_node)
+            await self._upsert_graph_node(t_node, "topic", t_clean, importance=6.0, now=now)
+            await self._upsert_graph_edge(s_node, t_node, "HAS_TOPIC", 0.9, self.session_id, now)
+
+        anchor_nodes: list[str] = [s_node, *topic_nodes]
+
+        # Link facts from this session (and detect entity overlaps / contrasts)
+        fact_rows = await (
+            await self.db.execute(
+                """SELECT id, fact, category, importance FROM semantic_memory
+                   WHERE source_session = ? AND category != 'permanent'""",
+                (self.session_id,),
+            )
+        ).fetchall()
+
+        for row in fact_rows:
+            f_node = f"fact:{row['id']}"
+            anchor_nodes.append(f_node)
+            await self._upsert_graph_node(
+                f_node,
+                "fact",
+                row["fact"],
+                ref_table="semantic_memory",
+                ref_id=str(row["id"]),
+                category=row["category"],
+                importance=float(row["importance"]),
+                now=now,
+            )
+            await self._upsert_graph_edge(f_node, s_node, "MENTIONED_IN", 1.0, self.session_id, now)
+            for t_node in topic_nodes[:3]:
+                await self._upsert_graph_edge(f_node, t_node, "IN_TOPIC", 0.75, self.session_id, now)
+
+            for ent in _extract_entities(row["fact"]):
+                e_node = f"entity:{_slug(ent)}"
+                anchor_nodes.append(e_node)
+                await self._upsert_graph_node(e_node, "entity", ent, importance=7.0, now=now)
+                await self._upsert_graph_edge(f_node, e_node, "ABOUT_ENTITY", 1.0, self.session_id, now)
+
+                # Connect contrasting facts sharing the same entity for MixHop delta reasoning
+                prior_links = await (
+                    await self.db.execute(
+                        """SELECT mn.node_id, mn.label FROM memory_edges me
+                           JOIN memory_nodes mn ON mn.node_id = me.src_node
+                           WHERE me.dst_node = ? AND me.src_node != ? AND mn.node_type = 'fact'
+                           LIMIT 10""",
+                        (e_node, f_node),
+                    )
+                ).fetchall()
+                for prior in prior_links:
+                    if _has_contrasting_polarity(row["fact"], prior["label"]):
+                        await self._upsert_graph_edge(
+                            f_node, prior["node_id"], "CONTRASTS_WITH", 0.95, self.session_id, now
+                        )
+
+        # Link preference rules from this session
+        pref_rows = await (
+            await self.db.execute(
+                "SELECT id, rule, importance FROM preference_rules WHERE source_session = ?",
+                (self.session_id,),
+            )
+        ).fetchall()
+        for row in pref_rows:
+            p_node = f"pref:{row['id']}"
+            anchor_nodes.append(p_node)
+            await self._upsert_graph_node(
+                p_node,
+                "preference",
+                row["rule"],
+                ref_table="preference_rules",
+                ref_id=str(row["id"]),
+                importance=float(row["importance"]),
+                now=now,
+            )
+            await self._upsert_graph_edge(p_node, s_node, "PREFERENCE_IN", 1.0, self.session_id, now)
+            for ent in _extract_entities(row["rule"]):
+                e_node = f"entity:{_slug(ent)}"
+                await self._upsert_graph_node(e_node, "entity", ent, importance=7.0, now=now)
+                await self._upsert_graph_edge(p_node, e_node, "ABOUT_ENTITY", 0.9, self.session_id, now)
+
+        # Link procedural workflows from this session
+        proc_rows = await (
+            await self.db.execute(
+                "SELECT id, name, steps, trigger_phrase FROM procedural_memory WHERE source_session = ?",
+                (self.session_id,),
+            )
+        ).fetchall()
+        for row in proc_rows:
+            pr_node = f"proc:{row['id']}"
+            anchor_nodes.append(pr_node)
+            label = f"{row['name']}: {row['steps']}"
+            await self._upsert_graph_node(
+                pr_node,
+                "procedure",
+                label,
+                ref_table="procedural_memory",
+                ref_id=str(row["id"]),
+                importance=8.0,
+                now=now,
+            )
+            await self._upsert_graph_edge(pr_node, s_node, "LEARNED_IN", 1.0, self.session_id, now)
+            for ent in _extract_entities(f"{row['name']} {row['trigger_phrase'] or ''}"):
+                e_node = f"entity:{_slug(ent)}"
+                await self._upsert_graph_node(e_node, "entity", ent, importance=7.0, now=now)
+                await self._upsert_graph_edge(pr_node, e_node, "TRIGGERS_ON", 0.9, self.session_id, now)
+
+        await self.db.commit()
+
+        # Run incremental inductive MixHop + N-GCN adaptation on updated graph
+        if self.graph_engine is not None:
+            nodes, edges = await self._load_graph_tensors_source()
+            loss = await asyncio.to_thread(
+                self.graph_engine.fit_incremental, nodes, edges, anchor_nodes
+            )
+            if loss > 0:
+                logger.info(
+                    "MixHop+N-GCN inductive update: loss=%.4f | nodes=%d edges=%d | hops=%s",
+                    loss,
+                    len(nodes),
+                    len(edges),
+                    self.graph_engine.model.hop_importance_profile(),
+                )
+
+    async def _load_graph_tensors_source(self) -> tuple[list[dict], list[dict]]:
+        if self.db is None:
+            return [], []
+        n_rows = await (
+            await self.db.execute(
+                "SELECT node_id, node_type, ref_table, ref_id, label, category, importance FROM memory_nodes"
+            )
+        ).fetchall()
+        e_rows = await (
+            await self.db.execute(
+                "SELECT src_node, dst_node, relation, weight FROM memory_edges"
+            )
+        ).fetchall()
+        nodes = [dict(r) for r in n_rows]
+        edges = [dict(r) for r in e_rows]
+        return nodes, edges
+
+    async def _apply_graph_ranking(self, ctx: dict, query: str) -> None:
+        if self.graph_engine is None:
+            return
+        nodes, edges = await self._load_graph_tensors_source()
+        if not nodes:
+            return
+
+        effective_query = query.strip()
+        if not effective_query:
+            recent_texts = [t["content"] for t in ctx.get("recent_turns", [])[-4:]]
+            if not recent_texts and ctx.get("session_summaries"):
+                recent_texts = [ctx["session_summaries"][0]["summary"]]
+            effective_query = " ".join(recent_texts).strip()
+
+        rank_res = await asyncio.to_thread(
+            self.graph_engine.rank_nodes, nodes, edges, query_text=effective_query
+        )
+        ctx["graph_stats"] = {
+            "nodes": rank_res.node_count,
+            "edges": rank_res.edge_count,
+            "hop_profile": rank_res.hop_profile,
+        }
+
+        # Re-rank facts by blending normalized importance with MixHop relational score
+        for fact in ctx["facts"]:
+            fid = fact.get("id")
+            nid = f"fact:{fid}" if fid is not None else ""
+            g_score = rank_res.node_scores.get(nid, 0.0)
+            fact["graph_score"] = g_score
+            if nid in rank_res.hop_distances:
+                fact["hop"] = rank_res.hop_distances[nid]
+
+        ctx["facts"].sort(
+            key=lambda f: (
+                0.65 * (float(f.get("importance", 5)) / 10.0) + 0.35 * float(f.get("graph_score", 0.0))
+            ),
+            reverse=True,
+        )
+
+        # Surface multi-hop associative insights (prioritizing 2-hop+ relational bridges)
+        node_lookup = {n["node_id"]: n for n in nodes}
+        insights: list[dict] = []
+        for nid, score in sorted(rank_res.node_scores.items(), key=lambda kv: kv[1], reverse=True):
+            node = node_lookup.get(nid)
+            if not node or node["node_type"] in ("session",):
+                continue
+            hop = rank_res.hop_distances.get(nid)
+            if hop is not None and hop >= 2 or (hop is None and node["node_type"] in ("fact", "preference", "procedure")):
+                insights.append(
+                    {
+                        "node_id": nid,
+                        "node_type": node["node_type"],
+                        "label": node["label"],
+                        "score": score,
+                        "hop": hop or 2,
+                    }
+                )
+            if len(insights) >= 6:
+                break
+        ctx["graph_insights"] = insights
+
+    async def query_graph(self, query_text: str, *, limit: int = 10) -> dict:
+        """Inductively query the MixHop+N-GCN relational memory graph."""
+        if self.db is None or not self.enable_graph or self.graph_engine is None:
+            return {"results": [], "hop_profile": {}, "node_count": 0, "edge_count": 0}
+        nodes, edges = await self._load_graph_tensors_source()
+        rank_res = await asyncio.to_thread(
+            self.graph_engine.rank_nodes, nodes, edges, query_text=query_text
+        )
+        node_lookup = {n["node_id"]: n for n in nodes}
+        ranked = []
+        for nid, score in sorted(rank_res.node_scores.items(), key=lambda kv: kv[1], reverse=True):
+            node = node_lookup.get(nid)
+            if not node:
+                continue
+            ranked.append(
+                {
+                    "node_id": nid,
+                    "node_type": node["node_type"],
+                    "label": node["label"],
+                    "importance": node["importance"],
+                    "score": score,
+                    "hop": rank_res.hop_distances.get(nid),
+                }
+            )
+            if len(ranked) >= limit:
+                break
+        return {
+            "results": ranked,
+            "hop_profile": rank_res.hop_profile,
+            "node_count": rank_res.node_count,
+            "edge_count": rank_res.edge_count,
+        }
+
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Helpers
 # ─────────────────────────────────────────────────────────────────────────────
+
+_ENTITY_STOPWORDS = frozenset(
+    {
+        "user", "users", "2026", "name", "likes", "loves", "dislikes", "hates",
+        "lives", "from", "with", "that", "this", "they", "their", "have", "always",
+        "never", "about", "years", "very", "really", "also", "when", "then",
+        "what", "where", "which", "would", "could", "should", "short", "reply",
+        "replies", "keep", "friend", "today", "night", "morning", "weekend",
+    }
+)
+
+
+def _slug(text: str) -> str:
+    cleaned = re.sub(r"[^a-z0-9\u0900-\u097f]+", "_", text.strip().lower()).strip("_")
+    return cleaned or "unknown"
+
+
+def _extract_entities(text: str) -> list[str]:
+    """Extract lightweight entities and salient concepts for graph linking."""
+    if not text:
+        return []
+    found: list[str] = []
+    seen: set[str] = set()
+
+    def add(candidate: str) -> None:
+        c = candidate.strip(".,!?:;\"'()[]{}").strip()
+        key = c.lower()
+        if len(c) >= 3 and key not in _ENTITY_STOPWORDS and key not in seen:
+            seen.add(key)
+            found.append(c)
+
+    # Capitalized proper nouns / names / places
+    for m in re.finditer(r"\b([A-Z][a-zA-Z0-9_-]{2,})\b", text):
+        add(m.group(1))
+
+    # Multi-word or salient keywords (English + Hinglish + Devanagari)
+    for tok in re.findall(r"[a-zA-Z\u0900-\u097f]{4,}", text):
+        add(tok.lower())
+
+    return found[:6]
+
+
+def _has_contrasting_polarity(text_a: str, text_b: str) -> bool:
+    """Detect opposing sentiment/preference cues for MixHop delta edges."""
+    pos = ("like", "love", "enjoy", "prefer", "pasand", "favorite")
+    neg = ("dislike", "hate", "avoid", "stop", "no longer", "not ", "never", "nafrat")
+    a_l, b_l = text_a.lower(), text_b.lower()
+    a_pos = any(w in a_l for w in pos)
+    a_neg = any(w in a_l for w in neg)
+    b_pos = any(w in b_l for w in pos)
+    b_neg = any(w in b_l for w in neg)
+    return (a_pos and b_neg) or (a_neg and b_pos)
+
 
 def _now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).isoformat()

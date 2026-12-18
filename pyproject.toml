@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "assistant-2026"
+version = "0.1.0"
+description = "A warm, Hinglish voice AI assistant with persistent memory, built on LiveKit and Gemini."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "livekit-agents[google]~=1.3",
+    "google-genai>=1.63.0",
+    "python-dotenv>=1.0.1",
+    "aiosqlite>=0.20.0",
+    "aiohttp>=3.9",
+    "torch>=2.5.0,<2.10",
+    "torch-geometric>=2.6.0",
+]
+
+[project.scripts]
+assistant-2026 = "assistant_2026.agent:main"
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]

@@ -1,7 +1,4 @@
-"""
-memory/transcript_hook.py
-
-Captures both sides of a Gemini Live conversation for 2026's memory.
+"""Capture both sides of a Gemini Live conversation for 2026's memory.
 
 WHY THIS EXISTS:
 - `session.on("user_input_transcribed")` fires when Gemini returns the user's
@@ -23,7 +20,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from livekit.agents import AgentSession
 
-    from memory.memory_manager import MemoryManager
+    from .manager import MemoryManager
 
 logger = logging.getLogger("2026.memory.hook")
 

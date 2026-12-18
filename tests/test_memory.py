@@ -9,8 +9,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from memory import MemoryManager, TranscriptHook, permanent
-from prompt_budget import compose_instructions
+from assistant_2026.memory import MemoryManager, TranscriptHook, permanent
+from assistant_2026.prompt_budget import compose_instructions
 
 
 class _FakeSession:

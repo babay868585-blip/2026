@@ -9,12 +9,23 @@ __pycache__/
 .venv/
 venv/
 *.pyc
+build/
+dist/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
 
 # IDE files
 .idea/
 .vscode/
 
-# Runtime memory data
+# Runtime data (SQLite DB and model weights)
+data/*
+!data/.gitkeep
 memory/*.db
 memory/*.db-shm
 memory/*.db-wal
+memory/*.pt

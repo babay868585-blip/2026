@@ -5,8 +5,9 @@ from __future__ import annotations
 import unittest
 from unittest import mock
 
-import main as app_main
-from nvidia_tool import (
+from assistant_2026.agent import Agent2026
+from assistant_2026.instructions import AGENT_INSTRUCTIONS
+from assistant_2026.tools.nvidia import (
     DEFAULT_NVIDIA_MODEL,
     DEFAULT_NVIDIA_URL,
     NvidiaClient,
@@ -76,7 +77,7 @@ class NvidiaToolTests(unittest.IsolatedAsyncioTestCase):
         }
         client = NvidiaClient(api_key="nvapi-test")
         with mock.patch(
-            "nvidia_tool.aiohttp.ClientSession",
+            "assistant_2026.tools.nvidia.aiohttp.ClientSession",
             return_value=_FakeHttpSession(200, fake_raw, captured),
         ):
             res = await client.query(
@@ -109,7 +110,7 @@ class NvidiaToolTests(unittest.IsolatedAsyncioTestCase):
         }
         client = NvidiaClient(api_key="nvapi-test")
         with mock.patch(
-            "nvidia_tool.aiohttp.ClientSession",
+            "assistant_2026.tools.nvidia.aiohttp.ClientSession",
             return_value=_FakeHttpSession(200, fake_raw, captured),
         ):
             res = await client.query(
@@ -123,14 +124,14 @@ class NvidiaToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Back up first", res["probabilities"])
 
     async def test_agent_registers_consult_nvidia_tool(self) -> None:
-        agent = app_main.Agent2026()
+        agent = Agent2026()
         tool_names = [getattr(t.info, "name", None) for t in agent.tools]
         self.assertIn("consult_nvidia", tool_names)
-        self.assertIn("consult_nvidia", app_main.AGENT_INSTRUCTIONS)
-        self.assertIn("English", app_main.AGENT_INSTRUCTIONS)
+        self.assertIn("consult_nvidia", AGENT_INSTRUCTIONS)
+        self.assertIn("English", AGENT_INSTRUCTIONS)
 
         with mock.patch(
-            "nvidia_tool.NvidiaClient.query",
+            "assistant_2026.tools.nvidia.NvidiaClient.query",
             new=mock.AsyncMock(
                 return_value={
                     "id": "d-3",
