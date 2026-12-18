@@ -152,45 +152,6 @@
         .density-slider::-webkit-slider-thumb:hover { transform: scale(1.1); background: rgba(255, 140, 50, 1); }
         .density-slider::-moz-range-thumb:hover { transform: scale(1.1); background: rgba(255, 140, 50, 1); }
 
-        #control-buttons {
-            position: absolute;
-            bottom: 20px;
-            left: 50%;
-            transform: translateX(-50%);
-            display: flex;
-            gap: 15px;
-            z-index: 10;
-            background: rgba(0, 0, 0, .6);
-            padding: 10px 15px;
-            border-radius: 10px;
-             border: 1px solid rgba(255, 120, 50, .2);
-        }
-
-        .control-button {
-            background: rgba(255, 120, 50, .2);
-            color: #eee;
-            border: 1px solid rgba(255, 150, 50, .3);
-            padding: 8px 15px;
-            border-radius: 6px;
-            cursor: pointer;
-            font-size: 14px;
-            font-weight: 600;
-            transition: background-color 0.2s, transform 0.1s;
-            white-space: nowrap;
-            min-width: 80px;
-            text-align: center;
-            font-family: 'Inter', sans-serif;
-        }
-
-        .control-button:hover, .control-button:focus {
-            background: rgba(255, 120, 50, .4);
-            outline: none;
-        }
-        .control-button:active {
-            background: rgba(255, 120, 50, .6);
-            transform: scale(0.95);
-        }
-
         @media (max-width: 640px) {
             #instructions-container {
                 max-width: calc(100% - 40px);
@@ -220,18 +181,6 @@
                 height: 30px;
             }
             .density-label { font-size: 12px; }
-
-
-            #control-buttons {
-                bottom: 10px;
-                gap: 10px;
-                padding: 8px 10px;
-            }
-            .control-button {
-                padding: 6px 10px;
-                font-size: 12px;
-                min-width: 65px;
-            }
         }
          @media (max-width: 400px) {
              #theme-selector {
@@ -241,7 +190,7 @@
                 width: calc(100% - 20px);
                 left: 10px;
                 right: 10px;
-                bottom: 75px;
+                bottom: 15px;
             }
              .theme-grid {
                 grid-template-columns: repeat(4, 1fr);
@@ -252,18 +201,14 @@
                 width: 80%;
                 margin-top: 15px;
             }
-             #control-buttons {
-                width: calc(100% - 20px);
-                justify-content: space-around;
-            }
         }
 
     </style>
 
     <div id="instructions-container" class="ui-panel">
         <div id="instruction-title">Interactive Neural Network</div>
-        <div>Click or tap to create energy pulses through the network. Drag to rotate.</div>
-        </div>
+        <div>Live neural network trained with real backpropagation. Click or tap to feed it a point. Drag to rotate.</div>
+    </div>
 
     <div id="theme-selector" class="ui-panel">
         <div id="theme-selector-title">Visual Theme</div>
@@ -277,12 +222,6 @@
             <div class="density-label"><span>Density</span><span id="density-value">100%</span></div>
             <input type="range" min="20" max="100" value="100" class="density-slider" id="density-slider" aria-label="Network Density">
         </div>
-    </div>
-
-    <div id="control-buttons">
-        <button id="change-formation-btn" class="control-button">Formation</button>
-        <button id="pause-play-btn" class="control-button">Pause</button>
-        <button id="reset-camera-btn" class="control-button">Reset Cam</button>
     </div>
 
     <canvas id="neural-network-canvas"></canvas>
@@ -306,10 +245,7 @@
         import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
         const config = {
-            paused: false,
             activePaletteIndex: 1,
-            currentFormation: 0,
-            numFormations: 4,
             densityFactor: 1
         };
 
@@ -324,41 +260,16 @@
         scene.fog = new THREE.FogExp2(0x000000, 0.0015);
 
         const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1200);
-        camera.position.set(0, 5, 22);
+        const initialAspect = window.innerWidth / window.innerHeight;
+        const initialDistance = Math.max(22, 12.8 / (Math.tan(THREE.MathUtils.degToRad(30)) * initialAspect));
+        camera.position.set(0, 5, initialDistance);
 
-        const canvasElement = document.getElementById('neural-network-canvas'); // Get canvas element
+        const canvasElement = document.getElementById('neural-network-canvas');
         const renderer = new THREE.WebGLRenderer({ canvas: canvasElement, antialias: true, powerPreference: "high-performance" });
         renderer.setSize(window.innerWidth, window.innerHeight);
         renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
         renderer.setClearColor(0x000000);
         renderer.outputColorSpace = THREE.SRGBColorSpace;
-        
-        function createStarfield() {
-            const count = 5000, pos = [];
-            for (let i = 0; i < count; i++) {
-                const r = THREE.MathUtils.randFloat(40, 120);
-                const phi = Math.acos(THREE.MathUtils.randFloatSpread(2));
-                const theta = THREE.MathUtils.randFloat(0, Math.PI * 2);
-                pos.push(
-                    r * Math.sin(phi) * Math.cos(theta),
-                    r * Math.sin(phi) * Math.sin(theta),
-                    r * Math.cos(phi)
-                );
-            }
-            const geo = new THREE.BufferGeometry();
-            geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-            const mat = new THREE.PointsMaterial({
-                color: 0xffffff,
-                size: 0.15,
-                sizeAttenuation: true,
-                depthWrite: false,
-                opacity: 0.8,
-                transparent: true
-            });
-            return new THREE.Points(geo, mat);
-        }
-        const starField = createStarfield();
-        scene.add(starField);
 
         const controls = new OrbitControls(camera, renderer.domElement);
         controls.enableDamping = true;
@@ -387,8 +298,7 @@
             uPulseTimes: { value: [-1e3, -1e3, -1e3] },
             uPulseColors: { value: [new THREE.Color(1, 1, 1), new THREE.Color(1, 1, 1), new THREE.Color(1, 1, 1)] },
             uPulseSpeed: { value: 15.0 },
-            uBaseNodeSize: { value: 0.5 },
-            uActivePalette: { value: 0 }
+            uBaseNodeSize: { value: 0.5 }
         };
 
         const noiseFunctions = `
@@ -422,28 +332,34 @@
         }`;
 
         const nodeShader = {
-            vertexShader: `${noiseFunctions}
-            attribute float nodeSize;attribute float nodeType;attribute vec3 nodeColor;attribute vec3 connectionIndices;attribute float distanceFromRoot;
-            uniform float uTime;uniform vec3 uPulsePositions[3];uniform float uPulseTimes[3];uniform float uPulseSpeed;uniform float uBaseNodeSize;
-            varying vec3 vColor;varying float vNodeType;varying vec3 vPosition;varying float vPulseIntensity;varying float vDistanceFromRoot;
+            vertexShader: `
+            attribute float nodeSize;
+            attribute vec3 nodeColor;
+            attribute float nodeActivation;
+            uniform float uTime;
+            uniform vec3 uPulsePositions[3];
+            uniform float uPulseTimes[3];
+            uniform float uPulseSpeed;
+            uniform float uBaseNodeSize;
+            varying vec3 vColor;
+            varying float vActivation;
+            varying vec3 vPosition;
+            varying float vPulseIntensity;
 
             float getPulseIntensity(vec3 worldPos, vec3 pulsePos, float pulseTime) {
                 if (pulseTime < 0.0) return 0.0;
                 float timeSinceClick = uTime - pulseTime;
                 if (timeSinceClick < 0.0 || timeSinceClick > 3.0) return 0.0;
-
                 float pulseRadius = timeSinceClick * uPulseSpeed;
                 float distToClick = distance(worldPos, pulsePos);
                 float pulseThickness = 2.0;
                 float waveProximity = abs(distToClick - pulseRadius);
-
                 return smoothstep(pulseThickness, 0.0, waveProximity) * smoothstep(3.0, 0.0, timeSinceClick);
             }
 
             void main() {
-                vNodeType = nodeType;
                 vColor = nodeColor;
-                vDistanceFromRoot = distanceFromRoot;
+                vActivation = nodeActivation;
 
                 vec3 worldPos = (modelMatrix * vec4(position, 1.0)).xyz;
                 vPosition = worldPos;
@@ -454,24 +370,21 @@
                 }
                 vPulseIntensity = min(totalPulseIntensity, 1.0);
 
-                float timeScale = 0.5 + 0.5 * sin(uTime * 0.8 + distanceFromRoot * 0.2);
-                float baseSize = nodeSize * (0.8 + 0.2 * timeScale);
+                float timeScale = 0.5 + 0.5 * sin(uTime * 0.8 + abs(vActivation) * 4.0);
+                float baseSize = nodeSize * (0.85 + 0.15 * timeScale);
                 float pulseSize = baseSize * (1.0 + vPulseIntensity * 2.0);
 
-                vec3 modifiedPosition = position;
-                if (nodeType > 0.5) {
-                    float noise = fbm(position * 0.1, uTime * 0.1);
-                    modifiedPosition += normal * noise * 0.2;
-                }
-
-                vec4 mvPosition = modelViewMatrix * vec4(modifiedPosition, 1.0);
+                vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
                 gl_PointSize = pulseSize * uBaseNodeSize * (800.0 / -mvPosition.z);
                 gl_Position = projectionMatrix * mvPosition;
             }`,
-
             fragmentShader: `
-            uniform float uTime;uniform vec3 uPulseColors[3];uniform int uActivePalette;
-            varying vec3 vColor;varying float vNodeType;varying vec3 vPosition;varying float vPulseIntensity;varying float vDistanceFromRoot;
+            uniform float uTime;
+            uniform vec3 uPulseColors[3];
+            varying vec3 vColor;
+            varying float vActivation;
+            varying vec3 vPosition;
+            varying float vPulseIntensity;
 
             void main() {
                 vec2 center = 2.0 * gl_PointCoord - 1.0;
@@ -481,7 +394,7 @@
                 float glowStrength = 1.0 - smoothstep(0.0, 1.0, dist);
                 glowStrength = pow(glowStrength, 1.4);
 
-                vec3 baseColor = vColor * (0.8 + 0.2 * sin(uTime * 0.5 + vDistanceFromRoot * 0.3));
+                vec3 baseColor = vColor * (0.78 + 0.22 * sin(uTime * 1.2 + vActivation * 3.0));
                 vec3 finalColor = baseColor;
 
                 if (vPulseIntensity > 0.0) {
@@ -491,15 +404,8 @@
                 }
 
                 float alpha = glowStrength * (0.9 - 0.5 * dist);
-
                 float camDistance = length(vPosition - cameraPosition);
                 float distanceFade = smoothstep(80.0, 10.0, camDistance);
-
-                if (vNodeType > 0.5) {
-                    alpha *= 0.85;
-                } else {
-                    finalColor *= 1.2;
-                }
 
                 gl_FragColor = vec4(finalColor, alpha * distanceFade);
             }`
@@ -507,9 +413,21 @@
 
         const connectionShader = {
             vertexShader: `${noiseFunctions}
-            attribute vec3 startPoint;attribute vec3 endPoint;attribute float connectionStrength;attribute float pathIndex;attribute vec3 connectionColor;
-            uniform float uTime;uniform vec3 uPulsePositions[3];uniform float uPulseTimes[3];uniform float uPulseSpeed;
-            varying vec3 vColor;varying float vConnectionStrength;varying float vPulseIntensity;varying float vPathPosition;
+            attribute vec3 startPoint;
+            attribute vec3 endPoint;
+            attribute float connectionStrength;
+            attribute float pathIndex;
+            attribute vec3 connectionColor;
+            attribute float connectionSignal;
+            uniform float uTime;
+            uniform vec3 uPulsePositions[3];
+            uniform float uPulseTimes[3];
+            uniform float uPulseSpeed;
+            varying vec3 vColor;
+            varying float vConnectionStrength;
+            varying float vConnectionSignal;
+            varying float vPulseIntensity;
+            varying float vPathPosition;
 
             float getPulseIntensity(vec3 worldPos, vec3 pulsePos, float pulseTime) {
                 if (pulseTime < 0.0) return 0.0;
@@ -550,626 +468,338 @@
 
                 vColor = connectionColor;
                 vConnectionStrength = connectionStrength;
+                vConnectionSignal = connectionSignal;
 
                 gl_Position = projectionMatrix * modelViewMatrix * vec4(finalPos, 1.0);
             }`,
-
             fragmentShader: `
-            uniform float uTime;uniform vec3 uPulseColors[3];
-            varying vec3 vColor;varying float vConnectionStrength;varying float vPulseIntensity;varying float vPathPosition;
+            uniform float uTime;
+            uniform vec3 uPulseColors[3];
+            varying vec3 vColor;
+            varying float vConnectionStrength;
+            varying float vConnectionSignal;
+            varying float vPulseIntensity;
+            varying float vPathPosition;
 
             void main() {
-                vec3 baseColor = vColor * (0.7 + 0.3 * sin(uTime * 0.5 + vPathPosition * 10.0));
+                vec3 baseColor = vColor * (0.75 + 0.25 * sin(uTime * 0.5 + vPathPosition * 10.0));
 
-                float flowPattern = sin(vPathPosition * 20.0 - uTime * 3.0) * 0.5 + 0.5;
-                float flowIntensity = 0.3 * flowPattern * vConnectionStrength;
+                float direction = vConnectionSignal >= 0.0 ? 1.0 : -1.0;
+                float speed = 1.5 + 2.5 * abs(vConnectionSignal);
+                float flowPattern = sin(vPathPosition * 18.0 - uTime * speed * direction) * 0.5 + 0.5;
+                float signalDrive = abs(vConnectionSignal);
+                float flowIntensity = 0.3 * flowPattern * vConnectionStrength + 0.35 * signalDrive * flowPattern;
 
                 vec3 finalColor = baseColor;
-
                 if (vPulseIntensity > 0.0) {
                     vec3 pulseColor = mix(vec3(1.0), uPulseColors[0], 0.3);
                     finalColor = mix(baseColor, pulseColor, vPulseIntensity);
                     flowIntensity += vPulseIntensity * 0.5;
                 }
 
-                finalColor *= (0.6 + flowIntensity + vConnectionStrength * 0.4);
+                finalColor *= (0.55 + flowIntensity + vConnectionStrength * 0.55);
 
-                float alpha = 0.8 * vConnectionStrength + 0.2 * flowPattern;
+                float alpha = 0.15 + 0.55 * vConnectionStrength + 0.5 * flowIntensity + 0.3 * signalDrive;
                 alpha = mix(alpha, min(1.0, alpha * 2.0), vPulseIntensity);
 
                 gl_FragColor = vec4(finalColor, alpha);
             }`
         };
 
-        class Node {
-            constructor(position, level = 0, type = 0) {
-                this.position = position;
-                this.connections = [];
-                this.level = level;
-                this.type = type;
-                this.size = type === 0 ? THREE.MathUtils.randFloat(0.7, 1.2) : THREE.MathUtils.randFloat(0.4, 0.9);
-                this.distanceFromRoot = 0;
-            }
+        // ── Real neural network (forward pass, backpropagation, Adam) ────────────
 
-            addConnection(node, strength = 1.0) {
-                if (!this.isConnectedTo(node)) {
-                    this.connections.push({ node, strength });
-                    node.connections.push({ node: this, strength });
+        function mulberry32(seed) {
+            let a = seed >>> 0;
+            return function () {
+                a |= 0;
+                a = (a + 0x6d2b79f5) | 0;
+                let t = Math.imul(a ^ (a >>> 15), 1 | a);
+                t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+                return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+            };
+        }
+
+        function makeNetwork(sizes, seed = 2026) {
+            const rng = mulberry32(seed);
+            const weights = [];
+            const biases = [];
+            for (let l = 0; l < sizes.length - 1; l++) {
+                const fanIn = sizes[l];
+                const fanOut = sizes[l + 1];
+                const limit = Math.sqrt(6 / (fanIn + fanOut));
+                const layer = [];
+                for (let j = 0; j < fanOut; j++) {
+                    const row = new Float64Array(fanIn);
+                    for (let i = 0; i < fanIn; i++) {
+                        row[i] = (rng() * 2 - 1) * limit;
+                    }
+                    layer.push(row);
+                }
+                weights.push(layer);
+                biases.push(new Float64Array(fanOut));
+            }
+            const zeroWeights = () => weights.map(layer => layer.map(row => new Float64Array(row.length)));
+            const zeroBiases = () => biases.map(b => new Float64Array(b.length));
+            return {
+                sizes,
+                weights,
+                biases,
+                mW: zeroWeights(),
+                vW: zeroWeights(),
+                mB: zeroBiases(),
+                vB: zeroBiases(),
+                step: 0
+            };
+        }
+
+        function forward(net, input) {
+            const activations = [Float64Array.from(input)];
+            const last = net.weights.length - 1;
+            for (let l = 0; l < net.weights.length; l++) {
+                const W = net.weights[l];
+                const b = net.biases[l];
+                const prev = activations[l];
+                const size = W.length;
+                const z = new Float64Array(size);
+                for (let j = 0; j < size; j++) {
+                    let sum = b[j];
+                    const row = W[j];
+                    for (let i = 0; i < row.length; i++) sum += row[i] * prev[i];
+                    z[j] = sum;
+                }
+                const a = new Float64Array(size);
+                if (l === last) {
+                    let max = -Infinity;
+                    for (let j = 0; j < size; j++) if (z[j] > max) max = z[j];
+                    let sum = 0;
+                    for (let j = 0; j < size; j++) {
+                        a[j] = Math.exp(z[j] - max);
+                        sum += a[j];
+                    }
+                    for (let j = 0; j < size; j++) a[j] /= sum;
+                } else {
+                    for (let j = 0; j < size; j++) a[j] = Math.tanh(z[j]);
+                }
+                activations.push(a);
+            }
+            return { activations, output: activations[activations.length - 1] };
+        }
+
+        function trainBatch(net, inputs, targets, learningRate = 0.02) {
+            const L = net.weights.length;
+            const gradW = net.weights.map(layer => layer.map(row => new Float64Array(row.length)));
+            const gradB = net.biases.map(b => new Float64Array(b.length));
+            let totalLoss = 0;
+            const batchSize = inputs.length;
+
+            for (let n = 0; n < batchSize; n++) {
+                const fwd = forward(net, inputs[n]);
+                const probs = fwd.output;
+                const target = targets[n];
+                totalLoss += -Math.log(Math.max(probs[target], 1e-12));
+
+                let delta = new Float64Array(probs.length);
+                for (let j = 0; j < probs.length; j++) {
+                    delta[j] = probs[j] - (j === target ? 1 : 0);
+                }
+
+                for (let l = L - 1; l >= 0; l--) {
+                    const aPrev = fwd.activations[l];
+                    const W = net.weights[l];
+                    for (let j = 0; j < W.length; j++) {
+                        const d = delta[j] / batchSize;
+                        const row = W[j];
+                        const gRow = gradW[l][j];
+                        for (let i = 0; i < row.length; i++) gRow[i] += d * aPrev[i];
+                        gradB[l][j] += d;
+                    }
+                    if (l > 0) {
+                        const prevDelta = new Float64Array(aPrev.length);
+                        for (let i = 0; i < aPrev.length; i++) {
+                            let sum = 0;
+                            for (let j = 0; j < W.length; j++) sum += W[j][i] * delta[j];
+                            prevDelta[i] = sum * (1 - aPrev[i] * aPrev[i]);
+                        }
+                        delta = prevDelta;
+                    }
                 }
             }
 
-            isConnectedTo(node) {
-                return this.connections.some(conn => conn.node === node);
+            net.step++;
+            const b1 = 0.9, b2 = 0.999, eps = 1e-8;
+            const bc1 = 1 - Math.pow(b1, net.step);
+            const bc2 = 1 - Math.pow(b2, net.step);
+            for (let l = 0; l < L; l++) {
+                const W = net.weights[l];
+                const gW = gradW[l];
+                const mW = net.mW[l];
+                const vW = net.vW[l];
+                for (let j = 0; j < W.length; j++) {
+                    const row = W[j], g = gW[j], m = mW[j], v = vW[j];
+                    for (let i = 0; i < row.length; i++) {
+                        const gv = g[i];
+                        m[i] = b1 * m[i] + (1 - b1) * gv;
+                        v[i] = b2 * v[i] + (1 - b2) * gv * gv;
+                        row[i] -= learningRate * (m[i] / bc1) / (Math.sqrt(v[i] / bc2) + eps);
+                    }
+                }
+                const b = net.biases[l];
+                const gB = gradB[l], mB = net.mB[l], vB = net.vB[l];
+                for (let j = 0; j < b.length; j++) {
+                    const gv = gB[j];
+                    mB[j] = b1 * mB[j] + (1 - b1) * gv;
+                    vB[j] = b2 * vB[j] + (1 - b2) * gv * gv;
+                    b[j] -= learningRate * (mB[j] / bc1) / (Math.sqrt(vB[j] / bc2) + eps);
+                }
+            }
+            return totalLoss / batchSize;
+        }
+
+        function makeXorDataset(grid = 12) {
+            const points = [];
+            for (let i = 0; i < grid; i++) {
+                for (let j = 0; j < grid; j++) {
+                    const x = ((i + 0.5) / grid) * 2 - 1;
+                    const y = ((j + 0.5) / grid) * 2 - 1;
+                    const label = ((x > 0) !== (y > 0)) ? 1 : 0;
+                    points.push({ x, y, label });
+                }
+            }
+            const rng = mulberry32(7);
+            for (let i = points.length - 1; i > 0; i--) {
+                const j = Math.floor(rng() * (i + 1));
+                [points[i], points[j]] = [points[j], points[i]];
+            }
+            return points;
+        }
+
+        function evaluate(net, dataset) {
+            let loss = 0;
+            let correct = 0;
+            for (const point of dataset) {
+                const fwd = forward(net, [point.x, point.y]);
+                const probs = fwd.output;
+                loss += -Math.log(Math.max(probs[point.label], 1e-12));
+                const predicted = probs[1] > probs[0] ? 1 : 0;
+                if (predicted === point.label) correct++;
+            }
+            return { loss: loss / dataset.length, accuracy: correct / dataset.length };
+        }
+
+        const LAYER_SIZES = [2, 8, 8, 2];
+        const net = makeNetwork(LAYER_SIZES, 2026);
+        const dataset = makeXorDataset(12);
+        let datasetCursor = 0;
+        let currentInput = [dataset[0].x, dataset[0].y];
+        let currentForward = forward(net, currentInput);
+        let frameCount = 0;
+
+        function trainingStep() {
+            const batchSize = 16;
+            const inputs = [];
+            const targets = [];
+            for (let i = 0; i < batchSize; i++) {
+                const point = dataset[datasetCursor];
+                datasetCursor = (datasetCursor + 1) % dataset.length;
+                inputs.push([point.x, point.y]);
+                targets.push(point.label);
+            }
+            trainBatch(net, inputs, targets, 0.02);
+            currentInput = inputs[0];
+            currentForward = forward(net, currentInput);
+        }
+
+        // ── Network geometry ────────────────────────────────────────────────────
+
+        const layerXs = [-11, -3.7, 3.7, 11];
+        const positionsByLayer = [];
+        const nodeMeta = [];
+
+        function buildLayout() {
+            for (let l = 0; l < LAYER_SIZES.length; l++) {
+                const count = LAYER_SIZES[l];
+                const layerPositions = [];
+                for (let j = 0; j < count; j++) {
+                    let x = layerXs[l], y = 0, z = 0;
+                    if (count === 2) {
+                        y = (j === 0 ? 1 : -1) * 2.6;
+                    } else {
+                        const angle = (j / count) * Math.PI * 2 + Math.PI / 2 + l * 0.35;
+                        const radius = 4.2;
+                        y = Math.cos(angle) * radius;
+                        z = Math.sin(angle) * radius;
+                    }
+                    layerPositions.push(new THREE.Vector3(x, y, z));
+                    nodeMeta.push({
+                        layer: l,
+                        index: j,
+                        baseSize: l === 0 || l === LAYER_SIZES.length - 1 ? 1.3 : 1.0
+                    });
+                }
+                positionsByLayer.push(layerPositions);
             }
         }
 
-        function generateNeuralNetwork(formationIndex, densityFactor = 1.0) {
-            let nodes = [];
-            let rootNode;
+        let nodesMesh = null;
+        let nodesMaterial = null;
+        let nodesGeometry = null;
+        let connectionsMesh = null;
+        let connectionsMaterial = null;
+        let connectionsGeometry = null;
+        let renderedEdges = [];
 
-            function generateQuantumCortex() {
-                rootNode = new Node(new THREE.Vector3(0, 0, 0), 0, 0); rootNode.size = 1.5; nodes.push(rootNode);
-                const layers = 5, primaryAxes = 6, nodesPerAxis = 8, axisLength = 20;
-                const axisEndpoints = [];
-
-                for (let a = 0; a < primaryAxes; a++) {
-                    const phi = Math.acos(-1 + (2 * a) / primaryAxes);
-                    const theta = Math.PI * (1 + Math.sqrt(5)) * a;
-                    const dirVec = new THREE.Vector3(
-                        Math.sin(phi) * Math.cos(theta),
-                        Math.sin(phi) * Math.sin(theta),
-                        Math.cos(phi)
-                    );
-
-                    let prevNode = rootNode;
-                    for (let i = 1; i <= nodesPerAxis; i++) {
-                        const t = i / nodesPerAxis;
-                        const distance = axisLength * Math.pow(t, 0.8);
-                        const pos = new THREE.Vector3().copy(dirVec).multiplyScalar(distance);
-                        const nodeType = (i === nodesPerAxis) ? 1 : 0;
-                        const newNode = new Node(pos, i, nodeType);
-                        newNode.distanceFromRoot = distance;
-                        nodes.push(newNode);
-                        prevNode.addConnection(newNode, 1.0 - (t * 0.3));
-                        prevNode = newNode;
-                        if (i === nodesPerAxis) axisEndpoints.push(newNode);
-                    }
-                }
-
-                const ringDistances = [5, 10, 15];
-                const ringNodes = [];
-                for (const ringDist of ringDistances) {
-                    const nodesInRing = Math.floor(ringDist * 3 * densityFactor);
-                    const ringLayer = [];
-                    for (let i = 0; i < nodesInRing; i++) {
-                        const t = i / nodesInRing;
-                        const ringPhi = Math.acos(2 * Math.random() - 1);
-                        const ringTheta = 2 * Math.PI * t;
-                        const pos = new THREE.Vector3(
-                            ringDist * Math.sin(ringPhi) * Math.cos(ringTheta),
-                            ringDist * Math.sin(ringPhi) * Math.sin(ringTheta),
-                            ringDist * Math.cos(ringPhi)
-                        );
-                        const level = Math.ceil(ringDist / 5);
-                        const nodeType = Math.random() < 0.4 ? 1 : 0;
-                        const newNode = new Node(pos, level, nodeType);
-                        newNode.distanceFromRoot = ringDist;
-                        nodes.push(newNode);
-                        ringLayer.push(newNode);
-                    }
-                    ringNodes.push(ringLayer);
-
-                    for (let i = 0; i < ringLayer.length; i++) {
-                        const node = ringLayer[i];
-                        const nextNode = ringLayer[(i + 1) % ringLayer.length];
-                        node.addConnection(nextNode, 0.7);
-                        if (i % 4 === 0 && ringLayer.length > 5) {
-                            const jumpIdx = (i + Math.floor(ringLayer.length / 2)) % ringLayer.length;
-                            node.addConnection(ringLayer[jumpIdx], 0.4);
-                        }
-                    }
-                }
-
-                for (const ring of ringNodes) {
-                    for (const node of ring) {
-                        let closestAxisNode = null; let minDist = Infinity;
-                        for (const n of nodes) {
-                            if (n === rootNode || n === node) continue;
-                            if (n.level === 0 || n.type !== 0) continue;
-                            const dist = node.position.distanceTo(n.position);
-                            if (dist < minDist) { minDist = dist; closestAxisNode = n; }
-                        }
-                        if (closestAxisNode && minDist < 8) {
-                            const strength = 0.5 + (1 - minDist / 8) * 0.5;
-                            node.addConnection(closestAxisNode, strength);
-                        }
-                    }
-                }
-
-                for (let r = 0; r < ringNodes.length - 1; r++) {
-                    const innerRing = ringNodes[r];
-                    const outerRing = ringNodes[r + 1];
-                    const connectionsCount = Math.floor(innerRing.length * 0.5);
-                    for (let i = 0; i < connectionsCount; i++) {
-                        const innerNode = innerRing[Math.floor(Math.random() * innerRing.length)];
-                        const outerNode = outerRing[Math.floor(Math.random() * outerRing.length)];
-                        if (!innerNode.isConnectedTo(outerNode)) {
-                            innerNode.addConnection(outerNode, 0.6);
-                        }
-                    }
-                }
-
-                 for (let i = 0; i < axisEndpoints.length; i++) {
-                    const startNode = axisEndpoints[i];
-                    const endNode = axisEndpoints[(i + 2) % axisEndpoints.length];
-                    const numIntermediates = 3;
-                    let prevNode = startNode;
-                    for (let j = 1; j <= numIntermediates; j++) {
-                        const t = j / (numIntermediates + 1);
-                        const pos = new THREE.Vector3().lerpVectors(startNode.position, endNode.position, t);
-                        pos.add(new THREE.Vector3(
-                            THREE.MathUtils.randFloatSpread(3),
-                            THREE.MathUtils.randFloatSpread(3),
-                            THREE.MathUtils.randFloatSpread(3)
-                        ));
-                        const newNode = new Node(pos, startNode.level, 0);
-                        newNode.distanceFromRoot = rootNode.position.distanceTo(pos);
-                        nodes.push(newNode);
-                        prevNode.addConnection(newNode, 0.5);
-                        prevNode = newNode;
-                    }
-                    prevNode.addConnection(endNode, 0.5);
+        const allEdges = [];
+        for (let l = 0; l < net.weights.length; l++) {
+            for (let j = 0; j < net.weights[l].length; j++) {
+                for (let i = 0; i < net.weights[l][j].length; i++) {
+                    allEdges.push({ layer: l, from: i, to: j });
                 }
             }
-
-            function generateHyperdimensionalMesh() {
-                rootNode = new Node(new THREE.Vector3(0, 0, 0), 0, 0); rootNode.size = 1.5; nodes.push(rootNode);
-                const dimensions = 4;
-                const nodesPerDimension = Math.floor(40 * densityFactor);
-                const maxRadius = 20;
-
-                const dimensionVectors = [
-                    new THREE.Vector3(1, 1, 1).normalize(),
-                    new THREE.Vector3(-1, 1, -1).normalize(),
-                    new THREE.Vector3(1, -1, -1).normalize(),
-                    new THREE.Vector3(-1, -1, 1).normalize()
-                ];
-
-                const dimensionNodes = [];
-
-                for (let d = 0; d < dimensions; d++) {
-                    const dimNodes = [];
-                    const dimVec = dimensionVectors[d];
-                    for (let i = 0; i < nodesPerDimension; i++) {
-                        const distance = maxRadius * Math.pow(Math.random(), 0.7);
-                        const randomVec = new THREE.Vector3(
-                            THREE.MathUtils.randFloatSpread(1),
-                            THREE.MathUtils.randFloatSpread(1),
-                            THREE.MathUtils.randFloatSpread(1)
-                        ).normalize();
-                        const biasedVec = new THREE.Vector3().addVectors(
-                            dimVec.clone().multiplyScalar(0.6 + Math.random() * 0.4),
-                            randomVec.clone().multiplyScalar(0.3)
-                        ).normalize();
-
-                        const pos = biasedVec.clone().multiplyScalar(distance);
-                        const isLeaf = Math.random() < 0.4 || distance > maxRadius * 0.8;
-                        const level = Math.floor(distance / (maxRadius / 4)) + 1;
-                        const newNode = new Node(pos, level, isLeaf ? 1 : 0);
-                        newNode.distanceFromRoot = distance;
-                        newNode.dimension = d;
-                        nodes.push(newNode);
-                        dimNodes.push(newNode);
-                        if (distance < maxRadius * 0.3) rootNode.addConnection(newNode, 0.7);
-                    }
-                    dimensionNodes.push(dimNodes);
-                }
-
-                for (let d = 0; d < dimensions; d++) {
-                    const dimNodes = dimensionNodes[d];
-                    dimNodes.sort((a, b) => a.distanceFromRoot - b.distanceFromRoot);
-
-                    const layers = 4;
-                    const nodesPerLayer = Math.ceil(dimNodes.length / layers);
-                    for (let layer = 0; layer < layers; layer++) {
-                        const startIdx = layer * nodesPerLayer;
-                        const endIdx = Math.min(startIdx + nodesPerLayer, dimNodes.length);
-                        for (let i = startIdx; i < endIdx; i++) {
-                            const node = dimNodes[i];
-                            const connectionsCount = 1 + Math.floor(Math.random() * 3);
-                            const nearbyNodes = dimNodes.slice(startIdx, endIdx).filter(n => n !== node)
-                                .sort((a, b) => node.position.distanceTo(a.position) - node.position.distanceTo(b.position));
-                            for (let j = 0; j < Math.min(connectionsCount, nearbyNodes.length); j++) {
-                                if (!node.isConnectedTo(nearbyNodes[j])) {
-                                    node.addConnection(nearbyNodes[j], 0.4 + Math.random() * 0.4);
-                                }
-                            }
-                            if (layer > 0) {
-                                const prevLayer = dimNodes.slice((layer - 1) * nodesPerLayer, layer * nodesPerLayer)
-                                    .sort((a, b) => node.position.distanceTo(a.position) - node.position.distanceTo(b.position));
-                                if (prevLayer.length > 0 && !node.isConnectedTo(prevLayer[0])) {
-                                    node.addConnection(prevLayer[0], 0.8);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                 for (let d1 = 0; d1 < dimensions; d1++) {
-                    for (let d2 = d1 + 1; d2 < dimensions; d2++) {
-                        const connectionsCount = Math.floor(5 * densityFactor);
-                        for (let i = 0; i < connectionsCount; i++) {
-                            const n1 = dimensionNodes[d1][Math.floor(Math.random() * dimensionNodes[d1].length)];
-                            const n2 = dimensionNodes[d2][Math.floor(Math.random() * dimensionNodes[d2].length)];
-                            if (!n1.isConnectedTo(n2)) {
-                                const midPos = new THREE.Vector3().lerpVectors(n1.position, n2.position, 0.5);
-                                midPos.add(new THREE.Vector3(
-                                    THREE.MathUtils.randFloatSpread(2),
-                                    THREE.MathUtils.randFloatSpread(2),
-                                    THREE.MathUtils.randFloatSpread(2)
-                                ));
-                                const interNode = new Node(midPos, Math.max(n1.level, n2.level), 0);
-                                interNode.distanceFromRoot = rootNode.position.distanceTo(midPos);
-                                nodes.push(interNode);
-                                n1.addConnection(interNode, 0.5);
-                                interNode.addConnection(n2, 0.5);
-                            }
-                        }
-                    }
-                }
-
-                const jumpConnections = Math.floor(10 * densityFactor);
-                for (let i = 0; i < jumpConnections; i++) {
-                    const startDim = Math.floor(Math.random() * dimensions);
-                    const endDim = (startDim + 2) % dimensions;
-                    const startNode = dimensionNodes[startDim][Math.floor(Math.random() * dimensionNodes[startDim].length)];
-                    const endNode = dimensionNodes[endDim][Math.floor(Math.random() * dimensionNodes[endDim].length)];
-                    if (!startNode.isConnectedTo(endNode)) {
-                        const numPoints = 3 + Math.floor(Math.random() * 3);
-                        let prevNode = startNode;
-                        for (let j = 1; j < numPoints; j++) {
-                            const t = j / numPoints;
-                            const pos = new THREE.Vector3().lerpVectors(startNode.position, endNode.position, t);
-                            pos.add(new THREE.Vector3(
-                                THREE.MathUtils.randFloatSpread(8) * Math.sin(t * Math.PI),
-                                THREE.MathUtils.randFloatSpread(8) * Math.sin(t * Math.PI),
-                                THREE.MathUtils.randFloatSpread(8) * Math.sin(t * Math.PI)
-                            ));
-                            const jumpNode = new Node(pos, Math.max(startNode.level, endNode.level), 0);
-                            jumpNode.distanceFromRoot = rootNode.position.distanceTo(pos);
-                            nodes.push(jumpNode);
-                            prevNode.addConnection(jumpNode, 0.4);
-                            prevNode = jumpNode;
-                        }
-                        prevNode.addConnection(endNode, 0.4);
-                    }
-                }
-            }
-
-            function generateNeuralVortex() {
-                rootNode = new Node(new THREE.Vector3(0, 0, 0), 0, 0); rootNode.size = 1.8; nodes.push(rootNode);
-                const numSpirals = 6;
-                const totalHeight = 30;
-                const maxRadius = 16;
-                const nodesPerSpiral = Math.floor(30 * densityFactor);
-                const spiralNodes = [];
-
-                for (let s = 0; s < numSpirals; s++) {
-                    const spiralPhase = (s / numSpirals) * Math.PI * 2;
-                    const spiralArray = [];
-                    for (let i = 0; i < nodesPerSpiral; i++) {
-                        const t = i / (nodesPerSpiral - 1);
-
-                        const heightCurve = 1 - Math.pow(2 * t - 1, 2);
-                        const height = (t - 0.5) * totalHeight;
-                        const radiusCurve = Math.sin(t * Math.PI);
-                        const radius = maxRadius * radiusCurve;
-
-                        const revolutions = 2.5;
-                        const angle = spiralPhase + t * Math.PI * 2 * revolutions;
-
-                        const pos = new THREE.Vector3(radius * Math.cos(angle), height, radius * Math.sin(angle));
-                        pos.add(new THREE.Vector3(
-                            THREE.MathUtils.randFloatSpread(1.5),
-                            THREE.MathUtils.randFloatSpread(1.5),
-                            THREE.MathUtils.randFloatSpread(1.5)
-                        ));
-
-                        const level = Math.floor(t * 5) + 1;
-                        const isLeaf = Math.random() < 0.3 || i > nodesPerSpiral - 3;
-                        const newNode = new Node(pos, level, isLeaf ? 1 : 0);
-                        newNode.distanceFromRoot = Math.sqrt(radius * radius + height * height);
-                        newNode.spiralIndex = s;
-                        newNode.spiralPosition = t;
-                        nodes.push(newNode);
-                        spiralArray.push(newNode);
-                    }
-                    spiralNodes.push(spiralArray);
-                }
-
-                for (const spiral of spiralNodes) {
-                    rootNode.addConnection(spiral[0], 1.0);
-                    for (let i = 0; i < spiral.length - 1; i++) {
-                        spiral[i].addConnection(spiral[i + 1], 0.9);
-                    }
-                }
-
-                for (let s = 0; s < numSpirals; s++) {
-                    const currentSpiral = spiralNodes[s];
-                    const nextSpiral = spiralNodes[(s + 1) % numSpirals];
-                    const connectionPoints = 5;
-                    for (let c = 0; c < connectionPoints; c++) {
-                        const t = c / (connectionPoints - 1);
-                        const idx1 = Math.floor(t * (currentSpiral.length - 1));
-                        const idx2 = Math.floor(t * (nextSpiral.length - 1));
-                        currentSpiral[idx1].addConnection(nextSpiral[idx2], 0.7);
-                    }
-                }
-
-                for (let s = 0; s < numSpirals; s++) {
-                    const currentSpiral = spiralNodes[s];
-                    const jumpSpiral = spiralNodes[(s + 2) % numSpirals];
-                    const connections = 3;
-                    for (let c = 0; c < connections; c++) {
-                        const t1 = (c + 0.5) / connections;
-                        const t2 = (c + 1.0) / connections;
-                        const idx1 = Math.floor(t1 * (currentSpiral.length - 1));
-                        const idx2 = Math.floor(t2 * (jumpSpiral.length - 1));
-                        const start = currentSpiral[idx1];
-                        const end = jumpSpiral[idx2];
-
-                        const midPoint = new THREE.Vector3().lerpVectors(start.position, end.position, 0.5).multiplyScalar(0.7);
-                        const bridgeNode = new Node(midPoint, Math.max(start.level, end.level), 0);
-                        bridgeNode.distanceFromRoot = rootNode.position.distanceTo(midPoint);
-                        nodes.push(bridgeNode);
-                        start.addConnection(bridgeNode, 0.6);
-                        bridgeNode.addConnection(end, 0.6);
-                    }
-                }
-
-                const ringLevels = 5;
-                for (let r = 0; r < ringLevels; r++) {
-                    const height = (r / (ringLevels - 1) - 0.5) * totalHeight * 0.7;
-                    const ringNodes = nodes.filter(n => n !== rootNode && Math.abs(n.position.y - height) < 2);
-                    ringNodes.sort((a, b) => Math.atan2(a.position.z, a.position.x) - Math.atan2(b.position.z, b.position.x));
-                    if (ringNodes.length > 3) {
-                        for (let i = 0; i < ringNodes.length; i++) {
-                            ringNodes[i].addConnection(ringNodes[(i + 1) % ringNodes.length], 0.5);
-                        }
-                    }
-                }
-
-                const radialConnections = Math.floor(10 * densityFactor);
-                const candidates = nodes.filter(n => n !== rootNode && n.position.length() > 5)
-                                        .sort(() => Math.random() - 0.5)
-                                        .slice(0, radialConnections);
-                for (const node of candidates) {
-                    const numSegments = 1 + Math.floor(Math.random() * 2);
-                    let prevNode = node;
-                    for (let i = 1; i <= numSegments; i++) {
-                        const t = i / (numSegments + 1);
-                        const segPos = node.position.clone().multiplyScalar(1 - t);
-                        segPos.add(new THREE.Vector3(
-                            THREE.MathUtils.randFloatSpread(2),
-                            THREE.MathUtils.randFloatSpread(2),
-                            THREE.MathUtils.randFloatSpread(2)
-                        ));
-                        const newNode = new Node(segPos, Math.floor(node.level * (1 - t)), 0);
-                        newNode.distanceFromRoot = rootNode.position.distanceTo(segPos);
-                        nodes.push(newNode);
-                        prevNode.addConnection(newNode, 0.7);
-                        prevNode = newNode;
-                    }
-                    prevNode.addConnection(rootNode, 0.8);
-                }
-            }
-
-            function generateSynapticCloud() {
-                rootNode = new Node(new THREE.Vector3(0, 0, 0), 0, 0); rootNode.size = 1.5; nodes.push(rootNode);
-                const numClusters = 6;
-                const maxDist = 18;
-                const clusterNodes = [];
-
-                for (let c = 0; c < numClusters; c++) {
-                    const phi = Math.acos(2 * Math.random() - 1);
-                    const theta = 2 * Math.PI * Math.random();
-                    const distance = maxDist * (0.3 + 0.7 * Math.random());
-                    const pos = new THREE.Vector3(
-                        distance * Math.sin(phi) * Math.cos(theta),
-                        distance * Math.sin(phi) * Math.sin(theta),
-                        distance * Math.cos(phi)
-                    );
-                    const clusterNode = new Node(pos, 1, 0);
-                    clusterNode.size = 1.2;
-                    clusterNode.distanceFromRoot = distance;
-                    nodes.push(clusterNode);
-                    clusterNodes.push(clusterNode);
-                    rootNode.addConnection(clusterNode, 0.9);
-                }
-
-                for (let i = 0; i < clusterNodes.length; i++) {
-                    for (let j = i + 1; j < clusterNodes.length; j++) {
-                        const dist = clusterNodes[i].position.distanceTo(clusterNodes[j].position);
-                        const probability = 1.0 - (dist / (maxDist * 2));
-                        if (Math.random() < probability) {
-                            const strength = 0.5 + 0.5 * (1 - dist / (maxDist * 2));
-                            clusterNodes[i].addConnection(clusterNodes[j], strength);
-                        }
-                    }
-                }
-
-                for (const cluster of clusterNodes) {
-                    const clusterSize = Math.floor(20 * densityFactor);
-                    const cloudRadius = 7 + Math.random() * 3;
-                    for (let i = 0; i < clusterSize; i++) {
-                        const radius = cloudRadius * Math.pow(Math.random(), 0.5);
-                        const dir = new THREE.Vector3(
-                            THREE.MathUtils.randFloatSpread(2),
-                            THREE.MathUtils.randFloatSpread(2),
-                            THREE.MathUtils.randFloatSpread(2)
-                        ).normalize();
-                        const pos = new THREE.Vector3().copy(cluster.position).add(dir.multiplyScalar(radius));
-
-                        const distanceFromCluster = radius;
-                        const distanceFromRoot = rootNode.position.distanceTo(pos);
-                        const level = 2 + Math.floor(distanceFromCluster / 3);
-                        const isLeaf = Math.random() < 0.5;
-                        const newNode = new Node(pos, level, isLeaf ? 1 : 0);
-                        newNode.distanceFromRoot = distanceFromRoot;
-                        newNode.clusterRef = cluster;
-                        nodes.push(newNode);
-
-                        const strength = 0.7 * (1 - distanceFromCluster / cloudRadius);
-                        cluster.addConnection(newNode, strength);
-
-                        const nearbyNodes = nodes.filter(n =>
-                            n !== newNode && n !== cluster && n.clusterRef === cluster &&
-                            n.position.distanceTo(pos) < cloudRadius * 0.4
-                        );
-                        const connectionsCount = Math.floor(Math.random() * 3);
-                        nearbyNodes.sort((a, b) => pos.distanceTo(a.position) - pos.distanceTo(b.position));
-                        for (let j = 0; j < Math.min(connectionsCount, nearbyNodes.length); j++) {
-                            const dist = pos.distanceTo(nearbyNodes[j].position);
-                            const connStrength = 0.4 * (1 - dist / (cloudRadius * 0.4));
-                            newNode.addConnection(nearbyNodes[j], connStrength);
-                        }
-                    }
-                }
-
-                 const interClusterCount = Math.floor(15 * densityFactor);
-                for (let i = 0; i < interClusterCount; i++) {
-                    const cluster1 = clusterNodes[Math.floor(Math.random() * clusterNodes.length)];
-                    let cluster2;
-                    do { cluster2 = clusterNodes[Math.floor(Math.random() * clusterNodes.length)]; } while (cluster2 === cluster1);
-
-                    const bridgePos = new THREE.Vector3().lerpVectors(cluster1.position, cluster2.position, 0.3 + Math.random() * 0.4);
-                    bridgePos.add(new THREE.Vector3(
-                        THREE.MathUtils.randFloatSpread(5),
-                        THREE.MathUtils.randFloatSpread(5),
-                        THREE.MathUtils.randFloatSpread(5)
-                    ));
-                    const bridgeNode = new Node(bridgePos, 2, 0);
-                    bridgeNode.distanceFromRoot = rootNode.position.distanceTo(bridgePos);
-                    nodes.push(bridgeNode);
-
-                    cluster1.addConnection(bridgeNode, 0.5);
-                    cluster2.addConnection(bridgeNode, 0.5);
-
-                    const nearbyNodes = nodes.filter(n => n !== bridgeNode && n !== cluster1 && n !== cluster2 && n.position.distanceTo(bridgePos) < 8);
-                    if (nearbyNodes.length > 0) {
-                        const target = nearbyNodes[Math.floor(Math.random() * nearbyNodes.length)];
-                        bridgeNode.addConnection(target, 0.4);
-                    }
-                }
-
-                 const longRangeCount = Math.floor(10 * densityFactor);
-                const outerNodes = nodes.filter(n => n.distanceFromRoot > maxDist * 0.6)
-                                        .sort(() => Math.random() - 0.5)
-                                        .slice(0, longRangeCount);
-                for (const outerNode of outerNodes) {
-                    const numSegments = 2 + Math.floor(Math.random() * 2);
-                    let prevNode = outerNode;
-                    for (let i = 1; i <= numSegments; i++) {
-                        const t = i / (numSegments + 1);
-                        const segPos = outerNode.position.clone().multiplyScalar(1 - t * 0.8);
-                        segPos.add(new THREE.Vector3(
-                            THREE.MathUtils.randFloatSpread(4),
-                            THREE.MathUtils.randFloatSpread(4),
-                            THREE.MathUtils.randFloatSpread(4)
-                        ));
-                        const newNode = new Node(segPos, outerNode.level, 0);
-                        newNode.distanceFromRoot = rootNode.position.distanceTo(segPos);
-                        nodes.push(newNode);
-                        prevNode.addConnection(newNode, 0.6);
-                        prevNode = newNode;
-                    }
-                    const innerNodes = nodes.filter(n => n.distanceFromRoot < maxDist * 0.4 && n !== rootNode);
-                    if (innerNodes.length > 0) {
-                        const targetNode = innerNodes[Math.floor(Math.random() * innerNodes.length)];
-                        prevNode.addConnection(targetNode, 0.5);
-                    }
-                }
-            }
-
-            switch (formationIndex % 4) {
-                case 0: generateQuantumCortex(); break;
-                case 1: generateHyperdimensionalMesh(); break;
-                case 2: generateNeuralVortex(); break;
-                case 3: generateSynapticCloud(); break;
-            }
-
-             if (densityFactor < 1.0) {
-                const originalNodeCount = nodes.length;
-                nodes = nodes.filter((node, index) => {
-                    if (node === rootNode) return true;
-                    const hash = (index * 31 + Math.floor(densityFactor * 100)) % 100;
-                    return hash < (densityFactor * 100);
-                });
-
-                nodes.forEach(node => {
-                    node.connections = node.connections.filter(conn => nodes.includes(conn.node));
-                });
-                console.log(`Density Filter: ${originalNodeCount} -> ${nodes.length} nodes`);
-            }
-
-            return { nodes, rootNode };
         }
 
-        let neuralNetwork = null, nodesMesh = null, connectionsMesh = null;
-
-        function createNetworkVisualization(formationIndex, densityFactor = 1.0) {
-            console.log(`Creating formation ${formationIndex}, density ${densityFactor}`);
-            if (nodesMesh) {
-                scene.remove(nodesMesh);
-                nodesMesh.geometry.dispose();
-                nodesMesh.material.dispose();
-                nodesMesh = null;
+        function maxAbsWeight() {
+            let max = 0;
+            for (let l = 0; l < net.weights.length; l++) {
+                for (const row of net.weights[l]) {
+                    for (let i = 0; i < row.length; i++) {
+                        const value = Math.abs(row[i]);
+                        if (value > max) max = value;
+                    }
+                }
             }
-            if (connectionsMesh) {
-                scene.remove(connectionsMesh);
-                connectionsMesh.geometry.dispose();
-                connectionsMesh.material.dispose();
-                connectionsMesh = null;
+            return max;
+        }
+
+        function weightStrength(w, maxAbs) {
+            const scale = Math.max(maxAbs, 0.6);
+            return Math.min(1, Math.abs(w) / scale);
+        }
+
+        function weightColor(w, palette) {
+            return w >= 0 ? palette[1] : palette[3];
+        }
+
+        function buildNodes() {
+            nodesGeometry = new THREE.BufferGeometry();
+            const positions = [];
+            const nodeSizes = [];
+            const nodeColors = [];
+            const nodeActivations = [];
+
+            for (const meta of nodeMeta) {
+                const pos = positionsByLayer[meta.layer][meta.index];
+                positions.push(pos.x, pos.y, pos.z);
+                nodeSizes.push(meta.baseSize);
+                nodeColors.push(1, 1, 1);
+                nodeActivations.push(0);
             }
 
-            neuralNetwork = generateNeuralNetwork(formationIndex, densityFactor);
-            if (!neuralNetwork || neuralNetwork.nodes.length === 0) {
-                console.error("Network generation failed or resulted in zero nodes.");
-                return;
-            }
-
-            const nodesGeometry = new THREE.BufferGeometry();
-            const nodePositions = [], nodeTypes = [], nodeSizes = [], nodeColors = [], connectionIndices = [], distancesFromRoot = [];
-
-            neuralNetwork.nodes.forEach((node, index) => {
-                nodePositions.push(node.position.x, node.position.y, node.position.z);
-                nodeTypes.push(node.type);
-                nodeSizes.push(node.size);
-                distancesFromRoot.push(node.distanceFromRoot);
-
-                const indices = node.connections.slice(0, 3).map(conn => neuralNetwork.nodes.indexOf(conn.node));
-                while (indices.length < 3) indices.push(-1);
-                connectionIndices.push(...indices);
-
-                const palette = colorPalettes[config.activePaletteIndex];
-                const colorIndex = Math.min(node.level, palette.length - 1);
-                const baseColor = palette[colorIndex % palette.length].clone();
-                baseColor.offsetHSL(
-                    THREE.MathUtils.randFloatSpread(0.05),
-                    THREE.MathUtils.randFloatSpread(0.1),
-                    THREE.MathUtils.randFloatSpread(0.1)
-                );
-                nodeColors.push(baseColor.r, baseColor.g, baseColor.b);
-            });
-
-            nodesGeometry.setAttribute('position', new THREE.Float32BufferAttribute(nodePositions, 3));
-            nodesGeometry.setAttribute('nodeType', new THREE.Float32BufferAttribute(nodeTypes, 1));
+            nodesGeometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
             nodesGeometry.setAttribute('nodeSize', new THREE.Float32BufferAttribute(nodeSizes, 1));
             nodesGeometry.setAttribute('nodeColor', new THREE.Float32BufferAttribute(nodeColors, 3));
-            nodesGeometry.setAttribute('connectionIndices', new THREE.Float32BufferAttribute(connectionIndices, 3));
-            nodesGeometry.setAttribute('distanceFromRoot', new THREE.Float32BufferAttribute(distancesFromRoot, 1));
+            nodesGeometry.setAttribute('nodeActivation', new THREE.Float32BufferAttribute(nodeActivations, 1));
 
-            const nodesMaterial = new THREE.ShaderMaterial({
+            nodesMaterial = new THREE.ShaderMaterial({
                 uniforms: THREE.UniformsUtils.clone(pulseUniforms),
                 vertexShader: nodeShader.vertexShader,
                 fragmentShader: nodeShader.fragmentShader,
@@ -1180,57 +810,71 @@
 
             nodesMesh = new THREE.Points(nodesGeometry, nodesMaterial);
             scene.add(nodesMesh);
+        }
 
-            const connectionsGeometry = new THREE.BufferGeometry();
-            const connectionColors = [], connectionStrengths = [], connectionPositions = [], startPoints = [], endPoints = [], pathIndices = [];
-            const processedConnections = new Set();
-            let pathIndex = 0;
+        function buildConnections() {
+            if (connectionsMesh) {
+                scene.remove(connectionsMesh);
+                connectionsGeometry.dispose();
+                connectionsMaterial.dispose();
+            }
 
-            neuralNetwork.nodes.forEach((node, nodeIndex) => {
-                node.connections.forEach(connection => {
-                    const connectedNode = connection.node;
-                    const connectedIndex = neuralNetwork.nodes.indexOf(connectedNode);
-                    if (connectedIndex === -1) return;
+            const palette = colorPalettes[config.activePaletteIndex];
+            const maxAbs = maxAbsWeight();
+            const sorted = allEdges.slice().sort((a, b) => {
+                const wa = Math.abs(net.weights[a.layer][a.to][a.from]);
+                const wb = Math.abs(net.weights[b.layer][b.to][b.from]);
+                return wb - wa;
+            });
+            const edgeCount = Math.max(8, Math.round(sorted.length * config.densityFactor));
+            renderedEdges = sorted.slice(0, edgeCount);
 
-                    const key = [Math.min(nodeIndex, connectedIndex), Math.max(nodeIndex, connectedIndex)].join('-');
-                    if (!processedConnections.has(key)) {
-                        processedConnections.add(key);
+            const segments = 15;
+            const totalVertices = renderedEdges.length * segments;
+            const linePositions = new Float32Array(totalVertices * 3);
+            const startPoints = new Float32Array(totalVertices * 3);
+            const endPoints = new Float32Array(totalVertices * 3);
+            const strengths = new Float32Array(totalVertices);
+            const colors = new Float32Array(totalVertices * 3);
+            const pathIndices = new Float32Array(totalVertices);
+            const signals = new Float32Array(totalVertices);
 
-                        const startPoint = node.position;
-                        const endPoint = connectedNode.position;
-                        const numSegments = 15;
+            renderedEdges.forEach((edge, pathIndex) => {
+                const start = positionsByLayer[edge.layer][edge.from];
+                const end = positionsByLayer[edge.layer + 1][edge.to];
+                const w = net.weights[edge.layer][edge.to][edge.from];
+                const strength = weightStrength(w, maxAbs);
+                const color = weightColor(w, palette);
 
-                        for (let i = 0; i < numSegments; i++) {
-                            const t = i / (numSegments - 1);
-                            connectionPositions.push(t, 0, 0);
-                            startPoints.push(startPoint.x, startPoint.y, startPoint.z);
-                            endPoints.push(endPoint.x, endPoint.y, endPoint.z);
-                            pathIndices.push(pathIndex);
-                            connectionStrengths.push(connection.strength);
-
-                            const palette = colorPalettes[config.activePaletteIndex];
-                            const avgLevel = Math.min(Math.floor((node.level + connectedNode.level) / 2), palette.length - 1);
-                            const baseColor = palette[avgLevel % palette.length].clone();
-                            baseColor.offsetHSL(
-                                THREE.MathUtils.randFloatSpread(0.05),
-                                THREE.MathUtils.randFloatSpread(0.1),
-                                THREE.MathUtils.randFloatSpread(0.1)
-                            );
-                            connectionColors.push(baseColor.r, baseColor.g, baseColor.b);
-                        }
-                        pathIndex++;
-                    }
-                });
+                for (let i = 0; i < segments; i++) {
+                    const t = i / (segments - 1);
+                    const v = pathIndex * segments + i;
+                    linePositions[v * 3] = t;
+                    startPoints[v * 3] = start.x;
+                    startPoints[v * 3 + 1] = start.y;
+                    startPoints[v * 3 + 2] = start.z;
+                    endPoints[v * 3] = end.x;
+                    endPoints[v * 3 + 1] = end.y;
+                    endPoints[v * 3 + 2] = end.z;
+                    strengths[v] = strength;
+                    colors[v * 3] = color.r;
+                    colors[v * 3 + 1] = color.g;
+                    colors[v * 3 + 2] = color.b;
+                    pathIndices[v] = pathIndex;
+                    signals[v] = 0;
+                }
             });
 
-            connectionsGeometry.setAttribute('position', new THREE.Float32BufferAttribute(connectionPositions, 3));
-            connectionsGeometry.setAttribute('startPoint', new THREE.Float32BufferAttribute(startPoints, 3));
-            connectionsGeometry.setAttribute('endPoint', new THREE.Float32BufferAttribute(endPoints, 3));
-            connectionsGeometry.setAttribute('connectionStrength', new THREE.Float32BufferAttribute(connectionStrengths, 1));
-            connectionsGeometry.setAttribute('connectionColor', new THREE.Float32BufferAttribute(connectionColors, 3));
-            connectionsGeometry.setAttribute('pathIndex', new THREE.Float32BufferAttribute(pathIndices, 1));
+            connectionsGeometry = new THREE.BufferGeometry();
+            connectionsGeometry.setAttribute('position', new THREE.BufferAttribute(linePositions, 3));
+            connectionsGeometry.setAttribute('startPoint', new THREE.BufferAttribute(startPoints, 3));
+            connectionsGeometry.setAttribute('endPoint', new THREE.BufferAttribute(endPoints, 3));
+            connectionsGeometry.setAttribute('connectionStrength', new THREE.BufferAttribute(strengths, 1));
+            connectionsGeometry.setAttribute('connectionColor', new THREE.BufferAttribute(colors, 3));
+            connectionsGeometry.setAttribute('pathIndex', new THREE.BufferAttribute(pathIndices, 1));
+            connectionsGeometry.setAttribute('connectionSignal', new THREE.BufferAttribute(signals, 1));
 
-            const connectionsMaterial = new THREE.ShaderMaterial({
+            connectionsMaterial = new THREE.ShaderMaterial({
                 uniforms: THREE.UniformsUtils.clone(pulseUniforms),
                 vertexShader: connectionShader.vertexShader,
                 fragmentShader: connectionShader.fragmentShader,
@@ -1242,83 +886,121 @@
             connectionsMesh = new THREE.LineSegments(connectionsGeometry, connectionsMaterial);
             scene.add(connectionsMesh);
 
+            syncPulseColors();
+        }
+
+        function syncPulseColors() {
             const palette = colorPalettes[config.activePaletteIndex];
-            connectionsMaterial.uniforms.uPulseColors.value[0].copy(palette[0]);
-            connectionsMaterial.uniforms.uPulseColors.value[1].copy(palette[1]);
-            connectionsMaterial.uniforms.uPulseColors.value[2].copy(palette[2]);
-            nodesMaterial.uniforms.uPulseColors.value[0].copy(palette[0]);
-            nodesMaterial.uniforms.uPulseColors.value[1].copy(palette[1]);
-            nodesMaterial.uniforms.uPulseColors.value[2].copy(palette[2]);
-            nodesMaterial.uniforms.uActivePalette.value = config.activePaletteIndex;
+            [nodesMaterial, connectionsMaterial].forEach(material => {
+                if (!material) return;
+                material.uniforms.uPulseColors.value.forEach((c, i) => c.copy(palette[i % palette.length]));
+            });
+        }
+
+        const white = new THREE.Color(1, 1, 1);
+        const tempColor = new THREE.Color();
+
+        function updateNodes() {
+            if (!nodesGeometry) return;
+            const palette = colorPalettes[config.activePaletteIndex];
+            const activations = currentForward.activations;
+            const sizeAttr = nodesGeometry.attributes.nodeSize;
+            const colorAttr = nodesGeometry.attributes.nodeColor;
+            const activationAttr = nodesGeometry.attributes.nodeActivation;
+            const sizes = sizeAttr.array;
+            const colors = colorAttr.array;
+            const acts = activationAttr.array;
+            const lastLayer = LAYER_SIZES.length - 1;
+
+            for (let idx = 0; idx < nodeMeta.length; idx++) {
+                const meta = nodeMeta[idx];
+                const a = activations[meta.layer][meta.index];
+                let size = meta.baseSize;
+                let color;
+
+                if (meta.layer === 0) {
+                    const strength = Math.min(1, Math.abs(a));
+                    color = tempColor.copy(palette[0]).lerp(white, 0.25 * strength);
+                    size *= 0.85 + 0.35 * strength;
+                    acts[idx] = a;
+                } else if (meta.layer === lastLayer) {
+                    const prob = a;
+                    color = tempColor.copy(meta.index === 0 ? palette[0] : palette[3]);
+                    color.multiplyScalar(0.45 + 0.95 * prob).lerp(white, 0.3 * prob);
+                    size *= 0.7 + 1.6 * prob;
+                    acts[idx] = prob;
+                } else {
+                    const t = (a + 1) / 2;
+                    color = tempColor.copy(palette[1]).lerp(palette[2], t);
+                    color.multiplyScalar(0.55 + 0.75 * Math.abs(a));
+                    size *= 0.8 + 0.75 * Math.abs(a);
+                    acts[idx] = a;
+                }
+
+                sizes[idx] = size;
+                colors[idx * 3] = color.r;
+                colors[idx * 3 + 1] = color.g;
+                colors[idx * 3 + 2] = color.b;
+            }
+
+            sizeAttr.needsUpdate = true;
+            colorAttr.needsUpdate = true;
+            activationAttr.needsUpdate = true;
+        }
+
+        function updateConnections() {
+            if (!connectionsGeometry) return;
+            const palette = colorPalettes[config.activePaletteIndex];
+            const activations = currentForward.activations;
+            const maxAbs = maxAbsWeight();
+            const segments = 15;
+            const strengthAttr = connectionsGeometry.attributes.connectionStrength;
+            const colorAttr = connectionsGeometry.attributes.connectionColor;
+            const signalAttr = connectionsGeometry.attributes.connectionSignal;
+            const strengths = strengthAttr.array;
+            const colors = colorAttr.array;
+            const signals = signalAttr.array;
+
+            for (let e = 0; e < renderedEdges.length; e++) {
+                const edge = renderedEdges[e];
+                const w = net.weights[edge.layer][edge.to][edge.from];
+                const strength = weightStrength(w, maxAbs);
+                const color = weightColor(w, palette);
+                const signal = Math.max(-1, Math.min(1, activations[edge.layer][edge.from] * w));
+                const vertexBase = e * segments;
+
+                for (let i = 0; i < segments; i++) {
+                    const v = vertexBase + i;
+                    strengths[v] = strength;
+                    signals[v] = signal;
+                    colors[v * 3] = color.r;
+                    colors[v * 3 + 1] = color.g;
+                    colors[v * 3 + 2] = color.b;
+                }
+            }
+
+            strengthAttr.needsUpdate = true;
+            colorAttr.needsUpdate = true;
+            signalAttr.needsUpdate = true;
         }
 
         function updateTheme(paletteIndex) {
             config.activePaletteIndex = paletteIndex;
-            if (!nodesMesh || !connectionsMesh) return;
-
-            const palette = colorPalettes[paletteIndex];
-
-            const nodeColorsAttr = nodesMesh.geometry.attributes.nodeColor;
-            const nodeLevels = neuralNetwork.nodes.map(n => n.level);
-
-            for (let i = 0; i < nodeColorsAttr.count; i++) {
-                const node = neuralNetwork.nodes[i];
-                if (!node) continue;
-
-                const colorIndex = Math.min(node.level, palette.length - 1);
-                const baseColor = palette[colorIndex % palette.length].clone();
-                baseColor.offsetHSL(
-                    THREE.MathUtils.randFloatSpread(0.05),
-                    THREE.MathUtils.randFloatSpread(0.1),
-                    THREE.MathUtils.randFloatSpread(0.1)
-                );
-                nodeColorsAttr.setXYZ(i, baseColor.r, baseColor.g, baseColor.b);
-            }
-            nodeColorsAttr.needsUpdate = true;
-
-            const connectionColors = [];
-            const processedConnections = new Set();
-            neuralNetwork.nodes.forEach((node, nodeIndex) => {
-                 node.connections.forEach(connection => {
-                    const connectedNode = connection.node;
-                    const connectedIndex = neuralNetwork.nodes.indexOf(connectedNode);
-                    if (connectedIndex === -1) return;
-
-                    const key = [Math.min(nodeIndex, connectedIndex), Math.max(nodeIndex, connectedIndex)].join('-');
-                    if (!processedConnections.has(key)) {
-                        processedConnections.add(key);
-                        const numSegments = 15;
-                        for (let i = 0; i < numSegments; i++) {
-                             const avgLevel = Math.min(Math.floor((node.level + connectedNode.level) / 2), palette.length - 1);
-                             const baseColor = palette[avgLevel % palette.length].clone();
-                             baseColor.offsetHSL(
-                                 THREE.MathUtils.randFloatSpread(0.05),
-                                 THREE.MathUtils.randFloatSpread(0.1),
-                                 THREE.MathUtils.randFloatSpread(0.1)
-                             );
-                             connectionColors.push(baseColor.r, baseColor.g, baseColor.b);
-                        }
-                    }
-                 });
-            });
-            connectionsMesh.geometry.setAttribute('connectionColor', new THREE.Float32BufferAttribute(connectionColors, 3));
-            connectionsMesh.geometry.attributes.connectionColor.needsUpdate = true;
-
-            nodesMesh.material.uniforms.uPulseColors.value.forEach((c, i) => c.copy(palette[i % palette.length]));
-            connectionsMesh.material.uniforms.uPulseColors.value.forEach((c, i) => c.copy(palette[i % palette.length]));
-            nodesMesh.material.uniforms.uActivePalette.value = paletteIndex;
+            syncPulseColors();
         }
+
+        // ── Interaction ─────────────────────────────────────────────────────────
 
         const raycaster = new THREE.Raycaster();
         const pointer = new THREE.Vector2();
         const interactionPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
         const interactionPoint = new THREE.Vector3();
         let lastPulseIndex = 0;
+        const clock = new THREE.Clock();
 
         function triggerPulse(clientX, clientY) {
             pointer.x = (clientX / window.innerWidth) * 2 - 1;
             pointer.y = -(clientY / window.innerHeight) * 2 + 1;
-
             raycaster.setFromCamera(pointer, camera);
 
             interactionPlane.normal.copy(camera.position).normalize();
@@ -1326,32 +1008,39 @@
 
             if (raycaster.ray.intersectPlane(interactionPlane, interactionPoint)) {
                 const time = clock.getElapsedTime();
-
-                if (nodesMesh && connectionsMesh) {
+                if (nodesMaterial && connectionsMaterial) {
                     lastPulseIndex = (lastPulseIndex + 1) % 3;
-
-                    nodesMesh.material.uniforms.uPulsePositions.value[lastPulseIndex].copy(interactionPoint);
-                    nodesMesh.material.uniforms.uPulseTimes.value[lastPulseIndex] = time;
-                    connectionsMesh.material.uniforms.uPulsePositions.value[lastPulseIndex].copy(interactionPoint);
-                    connectionsMesh.material.uniforms.uPulseTimes.value[lastPulseIndex] = time;
-
-                    const palette = colorPalettes[config.activePaletteIndex];
-                    const randomColor = palette[Math.floor(Math.random() * palette.length)];
-                    nodesMesh.material.uniforms.uPulseColors.value[lastPulseIndex].copy(randomColor);
-                    connectionsMesh.material.uniforms.uPulseColors.value[lastPulseIndex].copy(randomColor);
+                    [nodesMaterial, connectionsMaterial].forEach(material => {
+                        material.uniforms.uPulsePositions.value[lastPulseIndex].copy(interactionPoint);
+                        material.uniforms.uPulseTimes.value[lastPulseIndex] = time;
+                        const palette = colorPalettes[config.activePaletteIndex];
+                        const randomColor = palette[Math.floor(Math.random() * palette.length)];
+                        material.uniforms.uPulseColors.value[lastPulseIndex].copy(randomColor);
+                    });
                 }
             }
         }
 
+        function feedPoint(clientX, clientY) {
+            const x = (clientX / window.innerWidth) * 2 - 1;
+            const y = 1 - (clientY / window.innerHeight) * 2;
+            const target = ((x > 0) !== (y > 0)) ? 1 : 0;
+            trainBatch(net, [[x, y]], [target], 0.035);
+            currentInput = [x, y];
+            currentForward = forward(net, currentInput);
+            triggerPulse(clientX, clientY);
+        }
+
         renderer.domElement.addEventListener('click', (e) => {
-            if (e.target.closest('.ui-panel, #control-buttons')) return;
-            if (!config.paused) triggerPulse(e.clientX, e.clientY);
+            if (e.target.closest('.ui-panel')) return;
+            feedPoint(e.clientX, e.clientY);
         });
+
         renderer.domElement.addEventListener('touchstart', (e) => {
-            if (e.target.closest('.ui-panel, #control-buttons')) return;
+            if (e.target.closest('.ui-panel')) return;
             e.preventDefault();
-            if (e.touches.length > 0 && !config.paused) {
-                triggerPulse(e.touches[0].clientX, e.touches[0].clientY);
+            if (e.touches.length > 0) {
+                feedPoint(e.touches[0].clientX, e.touches[0].clientY);
             }
         }, { passive: false });
 
@@ -1374,84 +1063,64 @@
             const val = parseInt(densitySlider.value, 10);
             config.densityFactor = val / 100;
             densityValue.textContent = `${val}%`;
-
             clearTimeout(densityTimeout);
             densityTimeout = setTimeout(() => {
-                createNetworkVisualization(config.currentFormation, config.densityFactor);
+                buildConnections();
             }, 300);
         });
 
-        const changeFormationBtn = document.getElementById('change-formation-btn');
-        const pausePlayBtn = document.getElementById('pause-play-btn');
-        const resetCameraBtn = document.getElementById('reset-camera-btn');
-
-        changeFormationBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            config.currentFormation = (config.currentFormation + 1) % config.numFormations;
-            createNetworkVisualization(config.currentFormation, config.densityFactor);
-             controls.autoRotate = false;
-             setTimeout(() => { controls.autoRotate = true; }, 2000);
-        });
-
-        pausePlayBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            config.paused = !config.paused;
-            pausePlayBtn.textContent = config.paused ? 'Play' : 'Pause';
-            controls.autoRotate = !config.paused;
-        });
-
-        resetCameraBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            controls.reset();
-             controls.autoRotate = false;
-             setTimeout(() => { controls.autoRotate = true; }, 1500);
-        });
-
-        const clock = new THREE.Clock();
+        // ── Animation loop ──────────────────────────────────────────────────────
 
         function animate() {
             requestAnimationFrame(animate);
 
             const t = clock.getElapsedTime();
+            frameCount++;
 
-            if (!config.paused) {
-                if (nodesMesh) {
-                    nodesMesh.material.uniforms.uTime.value = t;
-                    nodesMesh.rotation.y = Math.sin(t * 0.05) * 0.08;
-                }
-                if (connectionsMesh) {
-                    connectionsMesh.material.uniforms.uTime.value = t;
-                    connectionsMesh.rotation.y = Math.sin(t * 0.05) * 0.08;
-                }
+            trainingStep();
+            updateNodes();
+            updateConnections();
+
+            if (frameCount % 300 === 0) {
+                const evaluation = evaluate(net, dataset);
+                console.log(`step ${net.step} · loss ${evaluation.loss.toFixed(4)} · accuracy ${(evaluation.accuracy * 100).toFixed(1)}%`);
             }
 
-            starField.rotation.y += 0.0003;
+            if (nodesMesh) {
+                nodesMesh.material.uniforms.uTime.value = t;
+                nodesMesh.rotation.y = Math.sin(t * 0.05) * 0.08;
+            }
+            if (connectionsMesh) {
+                connectionsMesh.material.uniforms.uTime.value = t;
+                connectionsMesh.rotation.y = Math.sin(t * 0.05) * 0.08;
+            }
 
             controls.update();
             composer.render();
         }
 
         function init() {
-            createNetworkVisualization(config.currentFormation, config.densityFactor);
-             document.querySelectorAll('.theme-button').forEach(b => b.classList.remove('active'));
-             document.querySelector(`.theme-button[data-theme="${config.activePaletteIndex}"]`).classList.add('active');
+            buildLayout();
+            buildNodes();
+            buildConnections();
+            updateNodes();
+            updateConnections();
             updateTheme(config.activePaletteIndex);
+            document.querySelectorAll('.theme-button').forEach(b => b.classList.remove('active'));
+            document.querySelector(`.theme-button[data-theme="${config.activePaletteIndex}"]`).classList.add('active');
             animate();
         }
 
         function onWindowResize() {
             camera.aspect = window.innerWidth / window.innerHeight;
             camera.updateProjectionMatrix();
-
             renderer.setSize(window.innerWidth, window.innerHeight);
             composer.setSize(window.innerWidth, window.innerHeight);
-
-             bloomPass.resolution.set(window.innerWidth, window.innerHeight);
+            bloomPass.resolution.set(window.innerWidth, window.innerHeight);
         }
         window.addEventListener('resize', onWindowResize);
 
         init();
-
     </script>
     
   </body>
