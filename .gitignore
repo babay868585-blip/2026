@@ -1,0 +1,20 @@
+# Environment files
+.env
+.env.local
+*.local
+!.env.example
+
+# Python artifacts
+__pycache__/
+.venv/
+venv/
+*.pyc
+
+# IDE files
+.idea/
+.vscode/
+
+# Runtime memory data
+memory/*.db
+memory/*.db-shm
+memory/*.db-wal
