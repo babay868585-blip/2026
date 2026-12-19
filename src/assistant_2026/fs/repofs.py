@@ -26,6 +26,7 @@ from ..healing import redact_secrets
 logger = logging.getLogger("2026.fs.repofs")
 
 _SKIP_DIRS = frozenset({".git", "__pycache__", ".venv", "venv", "node_modules"})
+_REDACTED_MARK = "[REDACTED]"
 
 _LINE_SECRET_RE = re.compile(
     r"(?im)^([ \t]*(?:export[ \t]+)?['\"]?[A-Za-z0-9_.-]*(?:_KEY|_TOKEN|_SECRET|_PASSWORD)['\"]?\s*[:=]\s*)(.+)$"
@@ -176,6 +177,56 @@ class RepoFS:
         trash_real = Path(os.path.realpath(self.trash_dir))
         p_real = Path(os.path.realpath(abs_path))
         return p_real == trash_real or p_real.is_relative_to(trash_real)
+
+    def _guard_backup_store(self, target: Path, rel: str) -> None:
+        """Refuse changes to the undo backup store, or to a folder that contains it.
+
+        Backing up a folder into a trash directory that lives inside that same folder
+        recurses forever, and removing it would also destroy the backup just made.
+        """
+        trash_real = Path(os.path.realpath(self.trash_dir))
+        target_real = Path(os.path.realpath(target))
+        try:
+            trash_rel = trash_real.relative_to(self.root).as_posix()
+        except ValueError:
+            trash_rel = str(trash_real)
+
+        if target_real == trash_real:
+            raise RepoFSError(
+                f"Refused: '{rel}' is the undo backup store; changing it would destroy "
+                "the backups. Leave it alone."
+            )
+        if target_real.is_relative_to(trash_real):
+            raise RepoFSError(
+                f"Refused: '{rel}' is inside the undo backup store ({trash_rel}), "
+                "which is protected so undo keeps working."
+            )
+        if trash_real.is_relative_to(target_real):
+            raise RepoFSError(
+                f"Refused: '{rel}' contains the undo backup store ({trash_rel}); removing "
+                "or moving it would destroy the backups. Delete or move the files inside "
+                "it one by one."
+            )
+
+    def _guard_masked_rewrite(self, target: Path, rel: str, new_content: str) -> None:
+        """Refuse a full rewrite that would replace real secrets with the mask marker.
+
+        While FS_REVEAL_SECRETS is off, reads show secret values as [REDACTED]. Writing that
+        text back would overwrite the real secrets on disk with the marker itself.
+        """
+        if config.FS_REVEAL_SECRETS or _REDACTED_MARK not in new_content:
+            return
+        if not target.exists() or not target.is_file():
+            return
+        raw = target.read_bytes()
+        if _is_binary_bytes(raw):
+            return
+        existing = raw.decode("utf-8")
+        if mask_text_secrets(existing, reveal_secrets=False) != existing:
+            raise RepoFSError(
+                f"Refused: {rel} holds secrets that show as {_REDACTED_MARK} when read, so a "
+                "full rewrite would erase them. Use edit or append instead."
+            )
 
     def _atomic_write_bytes(self, target: Path, data: bytes, *, mode: Optional[int] = None) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -512,8 +563,10 @@ class RepoFS:
         op_id = uuid.uuid4().hex[:10]
 
         async def _op() -> dict[str, Any]:
+            self._guard_backup_store(target, rel)
             if target.exists() and target.is_dir():
                 raise RepoFSError(f"Cannot overwrite directory '{rel}' with a file.")
+            self._guard_masked_rewrite(target, rel, content)
             if not create_parents and not target.parent.exists():
                 raise RepoFSError(f"Parent directory does not exist for '{rel}'.")
 
@@ -551,6 +604,7 @@ class RepoFS:
         op_id = uuid.uuid4().hex[:10]
 
         async def _op() -> dict[str, Any]:
+            self._guard_backup_store(target, rel)
             if target.exists() and target.is_dir():
                 raise RepoFSError(f"Cannot append to directory '{rel}'.")
             existing_bytes = target.read_bytes() if target.exists() else b""
@@ -592,6 +646,7 @@ class RepoFS:
         op_id = uuid.uuid4().hex[:10]
 
         async def _op() -> dict[str, Any]:
+            self._guard_backup_store(target, rel)
             if not target.exists() or not target.is_file():
                 raise RepoFSError(f"File not found: {rel}")
             if not old:
@@ -655,6 +710,7 @@ class RepoFS:
         async def _op() -> dict[str, Any]:
             if not src_p.exists():
                 raise RepoFSError(f"Source does not exist: {src_rel}")
+            self._guard_backup_store(dst_p, dst_rel)
             if dst_p.exists() and not overwrite:
                 raise RepoFSError(f"Destination already exists: {dst_rel}")
 
@@ -700,6 +756,8 @@ class RepoFS:
         async def _op() -> dict[str, Any]:
             if not src_p.exists():
                 raise RepoFSError(f"Source does not exist: {src_rel}")
+            self._guard_backup_store(src_p, src_rel)
+            self._guard_backup_store(dst_p, dst_rel)
             if src_p == dst_p:
                 return {"op_id": op_id, "src": src_rel, "dst": dst_rel}
             if dst_p.exists() and not overwrite:
@@ -744,6 +802,7 @@ class RepoFS:
         async def _op() -> dict[str, Any]:
             if not target.exists() and not target.is_symlink():
                 raise RepoFSError(f"Path not found: {rel}")
+            self._guard_backup_store(target, rel)
             if target.is_dir() and any(target.iterdir()) and not recursive:
                 raise RepoFSError(
                     f"Directory '{rel}' is not empty; pass recursive=true to delete it."

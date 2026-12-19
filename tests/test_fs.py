@@ -188,6 +188,98 @@ class RepoFSAndProjectMapTests(unittest.IsolatedAsyncioTestCase):
                 r_raw = await fs.read(".env.local")
                 self.assertIn(f"GITHUB_TOKEN={tok}", r_raw["content"])
 
+    async def test_full_rewrite_of_masked_secret_file_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="2026-fs-maskwrite-") as tmp:
+            root = Path(tmp)
+            fs = RepoFS(root)
+            executor = FilesToolExecutor(fs=fs, project_map=ProjectMap(root).rebuild())
+            real_key = "AIzaSyFAKEFAKEFAKEFAKEFAKEFAKE12345"
+            env_text = f"GEMINI_API_KEY={real_key}\nPUBLIC_NAME=2026\n"
+            await fs.write(".env.local", env_text)
+            env_file = root / ".env.local"
+
+            with mock.patch.object(config, "FS_REVEAL_SECRETS", False):
+                seen = (await fs.read(".env.local"))["content"]
+                self.assertIn("GEMINI_API_KEY=[REDACTED]", seen)
+
+                # The model reads the masked text and tries to write the whole file back.
+                with self.assertRaises(RepoFSError) as ctx:
+                    await fs.write(".env.local", seen + "NEW_FLAG=1\n")
+                self.assertIn("edit or append", str(ctx.exception))
+                self.assertEqual(env_file.read_text(encoding="utf-8"), env_text)
+
+                # Same refusal through the voice tool, as a short plain message.
+                out = await executor.execute(
+                    action="write", path=".env.local", content=seen + "NEW_FLAG=1\n"
+                )
+                self.assertTrue(out.startswith("File error: Refused"))
+                self.assertEqual(env_file.read_text(encoding="utf-8"), env_text)
+
+                # edit and append keep the real secret untouched.
+                await fs.edit(".env.local", "PUBLIC_NAME=2026", "PUBLIC_NAME=2027")
+                await fs.append(".env.local", "NEW_FLAG=1\n")
+                final = env_file.read_text(encoding="utf-8")
+                self.assertIn(f"GEMINI_API_KEY={real_key}", final)
+                self.assertIn("PUBLIC_NAME=2027", final)
+                self.assertIn("NEW_FLAG=1", final)
+
+                # Files without secrets, and new files, may still contain the marker text.
+                await fs.write("notes.txt", "plain")
+                await fs.write("notes.txt", "the value shows as [REDACTED] to the model")
+                await fs.write("brand_new.txt", "[REDACTED] is fine in a new file")
+
+            # With masking off the model sees real values, so a full rewrite is allowed.
+            with mock.patch.object(config, "FS_REVEAL_SECRETS", True):
+                await fs.write(".env.local", "GEMINI_API_KEY=[REDACTED]\n")
+
+    async def test_backup_store_and_folders_containing_it_are_protected(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="2026-fs-trashguard-") as tmp:
+            root = Path(tmp)
+            fs = RepoFS(root)
+            (root / "data").mkdir()
+            (root / "data" / "memory.db").write_bytes(b"db" * 500)
+            await fs.write("a.txt", "v1")
+            second = await fs.write("a.txt", "v2")
+            backups_before = sorted(d.name for d in fs.trash_dir.iterdir())
+
+            # Deleting the folder that contains the backup store is refused, not recursed.
+            with self.assertRaises(RepoFSError) as ctx:
+                await fs.delete("data", recursive=True)
+            self.assertIn("contains the undo backup store", str(ctx.exception))
+            self.assertTrue((root / "data" / "memory.db").exists())
+
+            # The backup store itself, and anything inside it, cannot be changed.
+            for coro in (
+                fs.delete("data/fs_trash", recursive=True),
+                fs.move("data", "data_old"),
+                fs.move("a.txt", "data/fs_trash/stolen.txt"),
+                fs.copy("a.txt", "data/fs_trash/copy.txt"),
+                fs.write("data/fs_trash/x.txt", "x"),
+                fs.append("data/fs_trash/x.txt", "x"),
+                fs.edit(f"data/fs_trash/{backups_before[0]}/a.txt", "v1", "v9"),
+            ):
+                with self.assertRaises(RepoFSError):
+                    await coro
+
+            # Nothing was nested into itself and no backup was added, lost or changed.
+            self.assertEqual(sorted(d.name for d in fs.trash_dir.iterdir()), backups_before)
+            self.assertEqual(list(fs.trash_dir.rglob("fs_trash")), [])
+
+            # Single files inside data/ can still be deleted, and undo still works.
+            gone = await fs.delete("data/memory.db")
+            self.assertFalse((root / "data" / "memory.db").exists())
+            await fs.undo(gone["op_id"])
+            self.assertEqual((root / "data" / "memory.db").read_bytes(), b"db" * 500)
+            await fs.undo(second["op_id"])
+            self.assertEqual((root / "a.txt").read_text(encoding="utf-8"), "v1")
+
+            # The voice tool reports the refusal as a plain message and deletes nothing.
+            executor = FilesToolExecutor(fs=fs, project_map=ProjectMap(root).rebuild())
+            with mock.patch.object(config, "FS_CONFIRM_DESTRUCTIVE", False):
+                out = await executor.execute(action="delete", path="data", recursive=True)
+            self.assertTrue(out.startswith("File error: Refused"))
+            self.assertTrue((root / "data").exists())
+
     async def test_concurrent_writes_serialized(self) -> None:
         with tempfile.TemporaryDirectory(prefix="2026-fs-conc-") as tmp:
             root = Path(tmp)

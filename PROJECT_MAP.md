@@ -1,6 +1,6 @@
 # 2026 Project Map
 
-Last scan: 2026-12-19T04:38:12.796211+00:00 (60 files)
+Last scan: 2026-12-19T06:02:53.415949+00:00 (58 files)
 
 | Path | Language | Size | Purpose | Symbols |
 | :--- | :--- | ---: | :--- | :--- |
@@ -8,15 +8,13 @@ Last scan: 2026-12-19T04:38:12.796211+00:00 (60 files)
 | `.env.example` | env | 1864 | config |  |
 | `.env.local` | env | 571 | config |  |
 | `.gitignore` | other | 348 | Environment files |  |
-| `PROJECT_MAP.md` | markdown | 8633 | 2026 Project Map |  |
+| `PROJECT_MAP.md` | markdown | 8732 | 2026 Project Map |  |
 | `README.md` | markdown | 10050 | 2026 Voice AI Assistant |  |
 | `data/.gitkeep` | other | 0 | data |  |
-| `data/fs_audit.jsonl` | jsonl | 1816 | data |  |
-| `data/memory_2026.db` | sqlite | 237568 | data |  |
-| `data/memory_2026.db-shm` | other | 32768 | data |  |
-| `data/memory_2026.db-wal` | other | 8272 | data |  |
+| `data/fs_audit.jsonl` | jsonl | 2846 | data |  |
+| `data/memory_2026.db` | sqlite | 253952 | data |  |
 | `data/memory_2026_mixhop.pt` | pytorch | 212517 | data |  |
-| `data/project_map.json` | json | 21146 | data |  |
+| `data/project_map.json` | json | 21273 | data |  |
 | `main.py` | python | 542 | Development entry point for the 2026 voice assistant. |  |
 | `pyproject.toml` | toml | 663 | config |  |
 | `requirements.txt` | text | 150 | Runtime dependencies live in pyproject.toml. Installing this file installs |  |
@@ -26,9 +24,9 @@ Last scan: 2026-12-19T04:38:12.796211+00:00 (60 files)
 | `src/assistant_2026/config.py` | python | 6051 | Runtime configuration and environment loading for 2026. | reload_env |
 | `src/assistant_2026/fs/__init__.py` | python | 354 | Repository self-management filesystem & project map package. |  |
 | `src/assistant_2026/fs/project_map.py` | python | 14109 | Project map scanner, AST symbol index, and prompt-budget block renderer. | FileEntry, scan_single_file, ProjectMap |
-| `src/assistant_2026/fs/repofs.py` | python | 36346 | Safe, audited, backup-before-change filesystem abstraction rooted at PROJECT_ROOT. | RepoFSError, RepoPathError, mask_text_secrets, RepoFS |
+| `src/assistant_2026/fs/repofs.py` | python | 39114 | Safe, audited, backup-before-change filesystem abstraction rooted at PROJECT_ROOT. | RepoFSError, RepoPathError, mask_text_secrets, RepoFS |
 | `src/assistant_2026/healing.py` | python | 46867 | Self-healing integration loop, error classification, probes, and watchdog. | BypassHealing, is_integration_configured, in_healing_guard, healing_guard, get_active_runtime, set_active_runtime, redact_secrets, redact_and_truncate |
-| `src/assistant_2026/instructions.py` | python | 5765 | Fixed persona and system-prompt composition for 2026. | compose_instructions |
+| `src/assistant_2026/instructions.py` | python | 6116 | Fixed persona and system-prompt composition for 2026. | compose_instructions |
 | `src/assistant_2026/logging_setup.py` | python | 5389 | Centralized rotating file logging for 2026 (errors, outputs, healing, session). | RedactingFormatter, _PrefixFilter, configure_logging, close_logging, log_command_output |
 | `src/assistant_2026/memory/__init__.py` | python | 363 | Persistent memory and relational graph support for 2026. |  |
 | `src/assistant_2026/memory/graph_gnn.py` | python | 20890 | Modern PyTorch / PyG inductive MixHop & N-GCN engine for 2026's relational memory. | encode_text_vector, encode_node_features, NGCNScaleLayer, InductiveMixHopNGCN, GraphRankResult, RelationalGraphEngine |
@@ -56,7 +54,7 @@ Last scan: 2026-12-19T04:38:12.796211+00:00 (60 files)
 | `src/assistant_2026/tools/nvidia.py` | python | 10267 | On-demand NVIDIA SystemOne decision tool for Gemini (2026). | NvidiaClient, format_nvidia_result, _NvidiaQueryError, tool:consult_nvidia |
 | `src/assistant_2026/tools/tool_builder_tools.py` | python | 6947 | Gemini function tools for requesting, building, and checking plugin tools. | get_background_build_tasks, cancel_pending_build_tasks, tool:request_new_tool, tool:confirm_tool_spec, tool:tool_job_status, tool:list_tools |
 | `tests/__init__.py` | python | 1 | test file |  |
-| `tests/test_fs.py` | python | 17239 | Offline unit tests for RepoFS, ProjectMap, files tool, self-edits, and probe_fs. | RepoFSAndProjectMapTests |
+| `tests/test_fs.py` | python | 22386 | Offline unit tests for RepoFS, ProjectMap, files tool, self-edits, and probe_fs. | RepoFSAndProjectMapTests |
 | `tests/test_github_tool.py` | python | 8253 | Hermetic tests for the GitHub account & project-upload tool. | GitHubConfigTests, GitHubClientTests |
 | `tests/test_healing.py` | python | 30643 | Offline unit tests for the self-healing integration loop. | _TransientHttpError, _FakeHttpResponse, _FakeHttpSession, HealingLoopTests |
 | `tests/test_logging.py` | python | 4303 | Offline tests for separate rotating file logging and the `files(action='logs')` viewer. | RotatingLoggingTests |
