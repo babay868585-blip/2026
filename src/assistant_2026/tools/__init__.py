@@ -10,6 +10,7 @@ from .tool_builder_tools import (
     request_new_tool,
     tool_job_status,
 )
+from .web import web
 
 __all__ = [
     "confirm_tool_spec",
@@ -20,4 +21,5 @@ __all__ = [
     "request_new_tool",
     "system_health",
     "tool_job_status",
+    "web",
 ]

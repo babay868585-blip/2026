@@ -63,6 +63,8 @@ def reload_env() -> None:
     global FS_REVEAL_SECRETS, FS_GIT_SNAPSHOT, FS_TRASH_MAX_MB, FS_MAP_PROMPT_CHARS
     global FS_TRASH_DIR, FS_AUDIT_LOG, PROJECT_MAP_JSON, PROJECT_MAP_MD, FS_NOTICES_LOG
     global LOG_DIR, LOG_MAX_BYTES, LOG_BACKUP_COUNT, LOG_FILE_ENABLED
+    global WEB_ENABLED, WEB_CONFIRM_WRITE, WEB_ALLOWED_DOMAINS
+    global WEB_SEARCH_MODEL, WEB_BROWSER_BIN, WEB_BROWSER_SIDECAR_PYTHON, WEB_MAX_BYTES
 
     if os.getenv("ASSISTANT_2026_SKIP_DOTENV", "") != "1":
         load_dotenv(PROJECT_ROOT / ".env", override=False)
@@ -139,6 +141,19 @@ def reload_env() -> None:
     LOG_MAX_BYTES = max(1024, _env_int("LOG_MAX_BYTES", 2_097_152))
     LOG_BACKUP_COUNT = max(1, _env_int("LOG_BACKUP_COUNT", 3))
     LOG_FILE_ENABLED = _env_bool("LOG_FILE_ENABLED", True)
+
+    WEB_ENABLED = _env_bool("WEB_ENABLED", True)
+    WEB_CONFIRM_WRITE = _env_bool("WEB_CONFIRM_WRITE", True)
+    raw_web_domains = os.getenv("WEB_ALLOWED_DOMAINS", "").strip()
+    WEB_ALLOWED_DOMAINS = tuple(
+        d.strip().lower() for d in raw_web_domains.split(",") if d.strip()
+    )
+    WEB_SEARCH_MODEL = (
+        os.getenv("WEB_SEARCH_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    )
+    WEB_BROWSER_BIN = os.getenv("WEB_BROWSER_BIN", "/usr/bin/chromium").strip() or "/usr/bin/chromium"
+    WEB_BROWSER_SIDECAR_PYTHON = os.getenv("WEB_BROWSER_SIDECAR_PYTHON", "").strip()
+    WEB_MAX_BYTES = max(4096, _env_int("WEB_MAX_BYTES", 131_072))
 
 
 MAX_INSTRUCTIONS = 32000

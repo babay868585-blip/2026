@@ -38,6 +38,7 @@ from .tools import (
     request_new_tool,
     system_health,
     tool_job_status,
+    web,
 )
 from .tools.files import pop_pending_fs_notices, set_runtime_project_map
 from .tools.tool_builder_tools import cancel_pending_build_tasks
@@ -63,6 +64,7 @@ class Agent2026(Agent):
             consult_nvidia,
             github,
             files,
+            web,
             system_health,
             request_new_tool,
             confirm_tool_spec,

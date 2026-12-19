@@ -104,6 +104,16 @@ Runtime paths can be overridden with `MEMORY_DATA_DIR` or `MEMORY_DB_PATH`.
 
 You or 2026 can inspect any log directly using `files(action="logs", path="errors.log")` or `files(action="read", path="data/logs/outputs.log")`.
 
+## Free Internet Access (`web` tool)
+
+`src/assistant_2026/tools/web.py` provides 100% free internet access with no paid search API keys:
+
+- **`search`**: Uses Gemini Google Search grounding (`WEB_SEARCH_MODEL`, reusing `GEMINI_API_KEY`) with free DuckDuckGo Instant Answer and Wikipedia OpenSearch fallbacks.
+- **`read`**: SSRF-safe HTTP `GET` (blocks private/loopback/link-local IPs and unsafe redirects) with stdlib HTML-to-text extraction and line pagination.
+- **`browse_js`**: Isolated headless Chromium render (`WEB_BROWSER_BIN=/usr/bin/chromium`, empty env, ephemeral temp profile) for JavaScript-heavy pages.
+- **`request`**: REST client supporting `GET`/`HEAD`/`POST`/`PUT`/`PATCH`/`DELETE`; idempotent `GET`/`HEAD` enter `heal("web")`, while writes require `confirm=true` when `WEB_CONFIRM_WRITE=true` and are never auto-retried.
+- **`browser_task`**: Optional isolated `.venv-browser` hook for `browser-use` multi-step interactive workflows (passing only `GEMINI_API_KEY` when installed).
+
 ## Self-healing loop
 
 Idempotent integration calls (`gemini`, `nvidia`, `github` read-only `GET`, `memory` reads) and background `livekit` / service health checks run through `src/assistant_2026/healing.py`:

@@ -19,6 +19,7 @@ from ..healing import (
     probe_livekit,
     probe_memory,
     probe_nvidia,
+    probe_web,
     redact_and_truncate,
 )
 from ..logging_setup import log_command_output
@@ -42,6 +43,7 @@ async def run_system_health(
         "memory": lambda: probe_memory(rt.memory),
         "livekit": lambda: probe_livekit(rt.room),
         "fs": probe_fs,
+        "web": probe_web,
     }
 
     results: dict[str, str] = {}

@@ -618,10 +618,13 @@ class HealingLoopTests(unittest.IsolatedAsyncioTestCase):
         ):
             with mock.patch.object(config, "GITHUB_TOKEN", ""), mock.patch.object(
                 config, "GEMINI_API_KEY", ""
-            ), mock.patch.object(config, "FS_ENABLED", False):
+            ), mock.patch.object(config, "FS_ENABLED", False), mock.patch.object(
+                config, "WEB_ENABLED", False
+            ):
                 self.assertFalse(is_integration_configured("github"))
                 self.assertFalse(is_integration_configured("nvidia"))
                 self.assertFalse(is_integration_configured("fs"))
+                self.assertFalse(is_integration_configured("web"))
                 probes = build_default_probes(HealingRuntime())
                 self.assertEqual(probes, {})
 

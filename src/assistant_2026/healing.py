@@ -107,6 +107,8 @@ def is_integration_configured(
         return bool(rt is not None and rt.room is not None)
     if key == "fs":
         return bool(config.FS_ENABLED)
+    if key == "web":
+        return bool(config.WEB_ENABLED)
     return True
 
 
@@ -864,6 +866,21 @@ async def probe_fs(
         return False
 
 
+async def probe_web(url: str = "https://www.google.com/generate_204") -> bool:
+    """Lightweight public reachability check for the internet/web tool."""
+    if not config.WEB_ENABLED:
+        return False
+    try:
+        with healing_guard():
+            timeout = aiohttp.ClientTimeout(total=5.0)
+            async with aiohttp.ClientSession(timeout=timeout) as http:
+                async with http.head(url, allow_redirects=False) as resp:
+                    return resp.status < 500
+    except Exception as exc:
+        logger.warning("Web probe failed: %s", redact_and_truncate(exc, limit=200))
+        return False
+
+
 def build_default_probes(
     runtime: Optional[HealingRuntime] = None,
     *,
@@ -878,6 +895,7 @@ def build_default_probes(
         "memory": lambda: probe_memory(rt.memory),
         "livekit": lambda: probe_livekit(rt.room),
         "fs": probe_fs,
+        "web": probe_web,
     }
     enabled = set(config.HEAL_ENABLED_PROBES)
     selected: dict[str, Callable[[], Awaitable[bool]]] = {}

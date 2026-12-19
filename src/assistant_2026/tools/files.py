@@ -165,6 +165,7 @@ async def default_verify_python_change(root: Path, rel_path: str) -> tuple[bool,
                 "test_healing.py",
                 "test_fs.py",
                 "test_logging.py",
+                "test_web.py",
             )
             if (tests_dir / name).exists()
         ]
