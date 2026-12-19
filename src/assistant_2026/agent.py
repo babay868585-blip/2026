@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import logging
 import uuid
 from typing import Any, Sequence
@@ -172,6 +173,8 @@ async def session_2026(ctx: agents.JobContext) -> None:
             )
 
     instructions = compose_instructions(memory_block, map_block=map_block)
+    now_local = datetime.now().astimezone().strftime("%A, %Y-%m-%d %H:%M %Z")
+    instructions = f"Current local date and time: {now_local}.\n\n{instructions}"
 
     # Note: a live Gemini Realtime session cannot rotate its API key mid-session without restarting.
     session = AgentSession(

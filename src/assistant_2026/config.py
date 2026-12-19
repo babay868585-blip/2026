@@ -64,7 +64,8 @@ def reload_env() -> None:
     global FS_TRASH_DIR, FS_AUDIT_LOG, PROJECT_MAP_JSON, PROJECT_MAP_MD, FS_NOTICES_LOG
     global LOG_DIR, LOG_MAX_BYTES, LOG_BACKUP_COUNT, LOG_FILE_ENABLED
     global WEB_ENABLED, WEB_CONFIRM_WRITE, WEB_ALLOWED_DOMAINS
-    global WEB_SEARCH_MODEL, WEB_BROWSER_BIN, WEB_BROWSER_SIDECAR_PYTHON, WEB_MAX_BYTES
+    global WEB_SEARCH_MODEL, WEB_GEMINI_SEARCH_COOLDOWN_S
+    global WEB_BROWSER_BIN, WEB_BROWSER_SIDECAR_PYTHON, WEB_MAX_BYTES
 
     if os.getenv("ASSISTANT_2026_SKIP_DOTENV", "") != "1":
         load_dotenv(PROJECT_ROOT / ".env", override=False)
@@ -105,8 +106,8 @@ def reload_env() -> None:
         or "gemini-2.5-flash"
     )
     GEMINI_FALLBACK_MODEL = (
-        os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.0-flash").strip()
-        or "gemini-2.0-flash"
+        os.getenv("GEMINI_FALLBACK_MODEL", "gemini-2.5-flash").strip()
+        or "gemini-2.5-flash"
     )
 
     TOOL_BUILDER_ENABLED = _env_bool("TOOL_BUILDER_ENABLED", False)
@@ -150,6 +151,9 @@ def reload_env() -> None:
     )
     WEB_SEARCH_MODEL = (
         os.getenv("WEB_SEARCH_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    )
+    WEB_GEMINI_SEARCH_COOLDOWN_S = max(
+        0.0, _env_float("WEB_GEMINI_SEARCH_COOLDOWN_S", 300.0)
     )
     WEB_BROWSER_BIN = os.getenv("WEB_BROWSER_BIN", "/usr/bin/chromium").strip() or "/usr/bin/chromium"
     WEB_BROWSER_SIDECAR_PYTHON = os.getenv("WEB_BROWSER_SIDECAR_PYTHON", "").strip()

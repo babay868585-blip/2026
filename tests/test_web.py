@@ -15,7 +15,13 @@ from assistant_2026 import config
 from assistant_2026.agent import Agent2026
 from assistant_2026.healing import HealingRuntime, build_default_probes, probe_web
 from assistant_2026.instructions import AGENT_INSTRUCTIONS
-from assistant_2026.tools.web import WebClient, WebError, validate_public_url, web
+from assistant_2026.tools.web import (
+    WebClient,
+    WebError,
+    _reset_search_cooldown,
+    validate_public_url,
+    web,
+)
 
 
 def _public_addrinfo(host, port, *_args, **_kwargs):
@@ -140,13 +146,25 @@ class WebToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("https://docs.python.org/3.13/", out)
         self.assertIn("Untrusted web search results", out)
 
-        # Fallback: Bing RSS + DuckDuckGo + Wikipedia Search when Gemini fails
-        bing_rss = (
-            "<rss><channel><item>"
-            "<title>LiveKit Docs</title>"
-            "<description>Real-time voice AI framework</description>"
-            "<link>https://docs.livekit.io</link>"
-            "</item></channel></rss>"
+        # Fallback: parallel Google News + Bing News (with relevance filtering & URL unwrap) + Wiki intro + DDG
+        _reset_search_cooldown()
+        gnews_rss = (
+            "<rss><channel>"
+            "<item><pubDate>Sat, 19 Dec 2026 03:22:17 GMT</pubDate>"
+            "<title>WhatsApp Web Login Page</title>"
+            "<link>https://web.whatsapp.com</link></item>"
+            "<item><pubDate>Sat, 19 Dec 2026 04:00:00 GMT</pubDate>"
+            "<title>LiveKit Voice AI Release Notes</title>"
+            "<link>https://news.google.com/articles/livekit</link></item>"
+            "</channel></rss>"
+        ).encode("utf-8")
+        bnews_rss = (
+            "<rss><channel>"
+            "<item><pubDate>Fri, 18 Dec 2026 12:00:00 GMT</pubDate>"
+            "<title>LiveKit Agents 2.0 update</title>"
+            "<description>Low-latency voice transport shipped</description>"
+            "<link>https://www.bing.com/news/apiclick.aspx?url=https%3A%2F%2Fdocs.livekit.io%2Frelease</link></item>"
+            "</channel></rss>"
         ).encode("utf-8")
         ddg_payload = json.dumps(
             {
@@ -154,33 +172,78 @@ class WebToolTests(unittest.IsolatedAsyncioTestCase):
                 "AbstractURL": "https://livekit.io",
             }
         ).encode("utf-8")
-        wp_payload = json.dumps(
+        wp_search_payload = json.dumps(
+            {"query": {"search": [{"title": "LiveKit", "snippet": "WebRTC media server"}]}}
+        ).encode("utf-8")
+        wp_extract_payload = json.dumps(
             {
                 "query": {
-                    "search": [
-                        {"title": "LiveKit", "snippet": "WebRTC media server"}
-                    ]
+                    "pages": {
+                        "1": {
+                            "title": "LiveKit",
+                            "extract": "LiveKit provides open-source WebRTC SDKs for real-time audio and video.",
+                            "fullurl": "https://en.wikipedia.org/wiki/LiveKit",
+                        }
+                    }
                 }
             }
         ).encode("utf-8")
         calls: list[tuple[str, str]] = []
-        sess = _FakeWebSession(
-            [
-                _FakeWebResponse(200, bing_rss, {"Content-Type": "application/xml"}),
-                _FakeWebResponse(200, ddg_payload, {"Content-Type": "application/json"}),
-                _FakeWebResponse(200, wp_payload, {"Content-Type": "application/json"}),
-            ],
-            calls,
-        )
+
+        class _RoutingSession:
+            def request(self, method: str, url: str, **kw):
+                calls.append((method, url))
+                params = kw.get("params") or {}
+                if "news.google.com" in url:
+                    return _FakeWebResponse(200, gnews_rss, {"Content-Type": "application/xml"})
+                if "bing.com/news" in url:
+                    return _FakeWebResponse(200, bnews_rss, {"Content-Type": "application/xml"})
+                if "api.duckduckgo.com" in url:
+                    return _FakeWebResponse(200, ddg_payload, {"Content-Type": "application/json"})
+                if "wikipedia.org" in url and params.get("prop") == "extracts|info":
+                    return _FakeWebResponse(200, wp_extract_payload, {"Content-Type": "application/json"})
+                return _FakeWebResponse(200, wp_search_payload, {"Content-Type": "application/json"})
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_):
+                return None
+
         with (
             mock.patch.object(config, "GEMINI_API_KEY", ""),
             mock.patch.object(loop, "getaddrinfo", new=mock.AsyncMock(side_effect=_public_addrinfo)),
-            mock.patch("assistant_2026.tools.web.aiohttp.ClientSession", return_value=sess),
+            mock.patch("assistant_2026.tools.web.aiohttp.ClientSession", return_value=_RoutingSession()),
             mock.patch("assistant_2026.healing.in_healing_guard", return_value=True),
         ):
             fallback_out = await client.search("LiveKit")
-        self.assertIn("https://docs.livekit.io", fallback_out)
+        self.assertIn("today is ", fallback_out)
+        self.assertIn("https://docs.livekit.io/release", fallback_out)
         self.assertIn("LiveKit is an open-source WebRTC platform", fallback_out)
+        self.assertIn("WebRTC SDKs for real-time audio", fallback_out)
+        self.assertNotIn("WhatsApp Web Login Page", fallback_out)
+
+    async def test_gemini_429_triggers_search_cooldown_and_reports_exact_error_on_miss(self) -> None:
+        _reset_search_cooldown()
+        client = WebClient()
+        loop = asyncio.get_running_loop()
+        quota_mock = mock.AsyncMock(side_effect=WebError("429 RESOURCE_EXHAUSTED", status=429))
+        fallback_mock = mock.AsyncMock(side_effect=[("Fallback OK", True), ("", False)])
+        with (
+            mock.patch.object(config, "WEB_GEMINI_SEARCH_COOLDOWN_S", 60.0),
+            mock.patch.object(client, "_gemini_search", quota_mock),
+            mock.patch.object(client, "_free_fallback_search", fallback_mock),
+            mock.patch("assistant_2026.healing.in_healing_guard", return_value=True),
+            mock.patch.object(loop, "getaddrinfo", new=mock.AsyncMock(side_effect=_public_addrinfo)),
+        ):
+            out1 = await client.search("test cooldown query")
+            out2 = await client.search("obscure unfindable query")
+        self.assertIn("Fallback OK", out1)
+        self.assertIn("SEARCH FAILED:", out2)
+        self.assertIn("429 RESOURCE_EXHAUSTED", out2)
+        self.assertIn("Do NOT answer from training memory", out2)
+        self.assertEqual(quota_mock.await_count, 1)
+        _reset_search_cooldown()
 
     async def test_read_strips_html_paginates_and_masks_secrets(self) -> None:
         loop = asyncio.get_running_loop()

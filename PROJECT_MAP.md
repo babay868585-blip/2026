@@ -1,18 +1,18 @@
 # 2026 Project Map
 
-Last scan: 2026-12-19T06:33:10.718747+00:00 (60 files)
+Last scan: 2026-12-19T08:40:48.136755+00:00 (60 files)
 
 | Path | Language | Size | Purpose | Symbols |
 | :--- | :--- | ---: | :--- | :--- |
 | `.env` | env | 572 | config |  |
-| `.env.example` | env | 2126 | config |  |
+| `.env.example` | env | 2161 | config |  |
 | `.env.local` | env | 571 | config |  |
 | `.gitignore` | other | 348 | Environment files |  |
 | `PROJECT_MAP.md` | markdown | 9013 | 2026 Project Map |  |
 | `README.md` | markdown | 11051 | 2026 Voice AI Assistant |  |
 | `data/.gitkeep` | other | 0 | data |  |
 | `data/fs_audit.jsonl` | jsonl | 2846 | data |  |
-| `data/memory_2026.db` | sqlite | 253952 | data |  |
+| `data/memory_2026.db` | sqlite | 286720 | data |  |
 | `data/memory_2026_mixhop.pt` | pytorch | 212517 | data |  |
 | `data/project_map.json` | json | 21660 | data |  |
 | `main.py` | python | 542 | Development entry point for the 2026 voice assistant. |  |
@@ -20,13 +20,13 @@ Last scan: 2026-12-19T06:33:10.718747+00:00 (60 files)
 | `requirements.txt` | text | 150 | Runtime dependencies live in pyproject.toml. Installing this file installs |  |
 | `src/assistant_2026/__init__.py` | python | 89 | 2026 voice AI assistant package. |  |
 | `src/assistant_2026/__main__.py` | python | 107 | Enable ``python -m assistant_2026``. |  |
-| `src/assistant_2026/agent.py` | python | 9535 | LiveKit agent runtime for the 2026 voice assistant. | Agent2026, session_2026, main |
-| `src/assistant_2026/config.py` | python | 6867 | Runtime configuration and environment loading for 2026. | reload_env |
+| `src/assistant_2026/agent.py` | python | 9725 | LiveKit agent runtime for the 2026 voice assistant. | Agent2026, session_2026, main |
+| `src/assistant_2026/config.py` | python | 7016 | Runtime configuration and environment loading for 2026. | reload_env |
 | `src/assistant_2026/fs/__init__.py` | python | 354 | Repository self-management filesystem & project map package. |  |
 | `src/assistant_2026/fs/project_map.py` | python | 14109 | Project map scanner, AST symbol index, and prompt-budget block renderer. | FileEntry, scan_single_file, ProjectMap |
 | `src/assistant_2026/fs/repofs.py` | python | 39114 | Safe, audited, backup-before-change filesystem abstraction rooted at PROJECT_ROOT. | RepoFSError, RepoPathError, mask_text_secrets, RepoFS |
 | `src/assistant_2026/healing.py` | python | 47580 | Self-healing integration loop, error classification, probes, and watchdog. | BypassHealing, is_integration_configured, in_healing_guard, healing_guard, get_active_runtime, set_active_runtime, redact_secrets, redact_and_truncate |
-| `src/assistant_2026/instructions.py` | python | 6747 | Fixed persona and system-prompt composition for 2026. | compose_instructions |
+| `src/assistant_2026/instructions.py` | python | 7582 | Fixed persona and system-prompt composition for 2026. | compose_instructions |
 | `src/assistant_2026/logging_setup.py` | python | 5389 | Centralized rotating file logging for 2026 (errors, outputs, healing, session). | RedactingFormatter, _PrefixFilter, configure_logging, close_logging, log_command_output |
 | `src/assistant_2026/memory/__init__.py` | python | 363 | Persistent memory and relational graph support for 2026. |  |
 | `src/assistant_2026/memory/graph_gnn.py` | python | 20890 | Modern PyTorch / PyG inductive MixHop & N-GCN engine for 2026's relational memory. | encode_text_vector, encode_node_features, NGCNScaleLayer, InductiveMixHopNGCN, GraphRankResult, RelationalGraphEngine |
@@ -53,7 +53,7 @@ Last scan: 2026-12-19T06:33:10.718747+00:00 (60 files)
 | `src/assistant_2026/tools/health.py` | python | 3745 | Live on-demand system health check tool for 2026. | run_system_health, tool:system_health |
 | `src/assistant_2026/tools/nvidia.py` | python | 10267 | On-demand NVIDIA SystemOne decision tool for Gemini (2026). | NvidiaClient, format_nvidia_result, _NvidiaQueryError, tool:consult_nvidia |
 | `src/assistant_2026/tools/tool_builder_tools.py` | python | 6947 | Gemini function tools for requesting, building, and checking plugin tools. | get_background_build_tasks, cancel_pending_build_tasks, tool:request_new_tool, tool:confirm_tool_spec, tool:tool_job_status, tool:list_tools |
-| `src/assistant_2026/tools/web.py` | python | 31068 | 100% free internet access tool for 2026 (search, read, browse_js, REST, sidecar). | WebError, _ReadableHtmlParser, validate_public_url, WebClient, tool:web |
+| `src/assistant_2026/tools/web.py` | python | 44506 | 100% free internet access tool for 2026 (search, read, browse_js, REST, sidecar). | WebError, _ReadableHtmlParser, validate_public_url, WebClient, tool:web |
 | `tests/__init__.py` | python | 1 | test file |  |
 | `tests/test_fs.py` | python | 22386 | Offline unit tests for RepoFS, ProjectMap, files tool, self-edits, and probe_fs. | RepoFSAndProjectMapTests |
 | `tests/test_github_tool.py` | python | 8253 | Hermetic tests for the GitHub account & project-upload tool. | GitHubConfigTests, GitHubClientTests |
@@ -63,4 +63,4 @@ Last scan: 2026-12-19T06:33:10.718747+00:00 (60 files)
 | `tests/test_mixhop_memory.py` | python | 8134 | Hermetic tests for the inductive PyG MixHop + N-GCN relational memory system. | MixHopModelUnitTests, RelationalSQLiteMemoryTests |
 | `tests/test_nvidia_tool.py` | python | 5348 | Hermetic tests for the on-demand NVIDIA consultation tool. | _FakeHttpResponse, _FakeHttpSession, NvidiaToolTests |
 | `tests/test_tool_builder.py` | python | 16996 | Offline tests for the voice-requested tool_builder package & startup plugin loader. | ToolBuilderTests |
-| `tests/test_web.py` | python | 11707 | Offline unit tests for the 100% free `web` internet tool and `probe_web`. | _FakeContent, _FakeWebResponse, _FakeWebSession, WebToolTests |
+| `tests/test_web.py` | python | 15000 | Offline unit tests for the 100% free `web` internet tool and `probe_web`. | _FakeContent, _FakeWebResponse, _FakeWebSession, WebToolTests |
