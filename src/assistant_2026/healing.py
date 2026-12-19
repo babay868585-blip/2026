@@ -759,7 +759,7 @@ async def probe_nvidia(client: Any = None) -> bool:
             res = await client.query(
                 state="System health probe check.",
                 question="Is the decision service healthy and ready?",
-                timeout=5.0,
+                timeout=8.0,
             )
         return isinstance(res, dict) and "error" not in res and res.get("verdict") in {"yes", "no"}
     except Exception as exc:
@@ -1129,11 +1129,13 @@ async def watchdog(
     rt = runtime or get_active_runtime() or _DEFAULT_RUNTIME
     wait_s = max(1.0, float(interval_s if interval_s is not None else config.HEAL_WATCHDOG_INTERVAL))
     actions = rt.build_actions()
+    logger.info("Watchdog started (interval=%.0fs)", wait_s)
 
     iteration = 0
     while max_iterations is None or iteration < max_iterations:
         await _invoke(sleep, wait_s)
         iteration += 1
+        cycle_status: dict[str, str] = {}
         min_gap = (
             float(min_probe_interval_s)
             if min_probe_interval_s is not None
@@ -1149,15 +1151,18 @@ async def watchdog(
                     probe_map[p_name] = p_fn
         for name, probe_fn in probe_map.items():
             if rt.is_paused(name):
+                cycle_status[name] = "paused"
                 continue
             now = time.monotonic()
             last_t = rt.last_probe_at.get(name, -1e9)
             if min_gap > 0 and (now - last_t) < min_gap:
+                cycle_status[name] = "cached_ok" if not rt.integration_down.get(name) else "cached_down"
                 continue
             rt.last_probe_at[name] = now
 
             ok = await _run_probe(probe_fn)
             if ok:
+                cycle_status[name] = "ok"
                 rt.plugin_failures.pop(name, None)
                 if rt.integration_down.get(name):
                     second_ok = await _run_probe(probe_fn)
@@ -1173,6 +1178,8 @@ async def watchdog(
                             f"{name} integration recovered.",
                         )
                 continue
+
+            cycle_status[name] = "FAIL"
 
             # Plugin failure tracking: quarantine after 2 consecutive failures.
             if name.startswith("plugin:"):
@@ -1232,3 +1239,6 @@ async def watchdog(
                     name,
                     redact_and_truncate(exc, limit=200),
                 )
+        if cycle_status:
+            summary = " ".join(f"{k}={v}" for k, v in sorted(cycle_status.items()))
+            logger.info("Watchdog cycle %d: %s", iteration, summary)

@@ -2,6 +2,7 @@
 
 from .files import files
 from .github import github
+from .health import system_health
 from .nvidia import consult_nvidia
 from .tool_builder_tools import (
     confirm_tool_spec,
@@ -17,5 +18,6 @@ __all__ = [
     "github",
     "list_tools",
     "request_new_tool",
+    "system_health",
     "tool_job_status",
 ]

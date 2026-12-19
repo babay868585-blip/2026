@@ -36,6 +36,7 @@ from .tools import (
     github,
     list_tools,
     request_new_tool,
+    system_health,
     tool_job_status,
 )
 from .tools.files import pop_pending_fs_notices, set_runtime_project_map
@@ -62,6 +63,7 @@ class Agent2026(Agent):
             consult_nvidia,
             github,
             files,
+            system_health,
             request_new_tool,
             confirm_tool_spec,
             tool_job_status,

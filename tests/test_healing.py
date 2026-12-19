@@ -735,6 +735,55 @@ class HealingLoopTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(probe_calls, 1)
 
+    async def test_watchdog_logs_cycle_status_and_system_health_tool(self) -> None:
+        from assistant_2026.agent import Agent2026
+        from assistant_2026.tools.health import run_system_health, system_health
+
+        agent = Agent2026()
+        tool_names = [getattr(t.info, "name", None) for t in agent.tools]
+        self.assertIn("system_health", tool_names)
+
+        rt = HealingRuntime()
+        with self.assertLogs("2026.healing", level=logging.INFO) as logs:
+            await watchdog(
+                {"nvidia": mock.AsyncMock(return_value=True)},
+                runtime=rt,
+                interval_s=1.0,
+                min_probe_interval_s=0.0,
+                max_iterations=1,
+                sleep=mock.AsyncMock(),
+            )
+        joined = "\n".join(logs.output)
+        self.assertIn("Watchdog cycle 1: nvidia=ok", joined)
+
+        rep = await run_system_health(
+            runtime=rt,
+            probes_override={
+                "gemini": mock.AsyncMock(return_value=True),
+                "nvidia": mock.AsyncMock(return_value=True),
+            },
+        )
+        self.assertTrue(rep["ok"])
+        self.assertEqual(rep["probes"], {"gemini": "ok", "nvidia": "ok"})
+
+        with mock.patch(
+            "assistant_2026.tools.health.run_system_health",
+            new=mock.AsyncMock(
+                return_value={
+                    "ok": True,
+                    "probes": {"gemini": "ok", "nvidia": "ok"},
+                    "down": [],
+                    "quarantined_plugins": [],
+                    "tool_builder_enabled": False,
+                    "duration_ms": 12.0,
+                }
+            ),
+        ):
+            spoken = await system_health()
+        self.assertIn("gemini: ok", spoken)
+        self.assertIn("nvidia: ok", spoken)
+        self.assertNotIn("```", spoken)
+
 
 if __name__ == "__main__":
     unittest.main()
